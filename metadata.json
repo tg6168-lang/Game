@@ -1,0 +1,6 @@
+{
+  "name": "Metal Front",
+  "description": "Real-time 2D top-down sci-fi strategy game inspired by Total Annihilation (1997) with streaming Metal and Energy economy, Commander construction, and tactical combat.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
