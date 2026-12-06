@@ -1,306 +1,611 @@
-import React, { useCallback, useRef, useState } from 'react';
-import { Menu, Shield, Swords, Zap } from 'lucide-react';
-import { Direction, HudSnapshot } from '../game/types';
+import React, { useRef, useState } from 'react';
+import { Check, Menu, Move, RotateCcw, X } from 'lucide-react';
+import {
+  ControlId,
+  ControlLayoutConfig,
+  NormalizedPoint,
+  getControlBounds,
+  resolveControlCenter,
+} from '../game/controlLayout';
+import { Direction } from '../game/types';
 
-interface TouchControlsProps {
-  hud: HudSnapshot;
-  onOpenMenu: () => void;
+export const DPAD_BASE_SIZE = 152;
+export const BOMB_BASE_SIZE = 84;
+export const DETONATE_BASE_SIZE = 68;
+
+interface DPadControlProps {
   onDirectionChange: (dir: Direction | null) => void;
-  onFireChange: (pressed: boolean) => void;
-  onOverdrive: () => void;
-  onToggleAllyTactic: () => void;
+  disabled?: boolean;
 }
 
-export const LeftBezelControls: React.FC<
-  Pick<TouchControlsProps, 'hud' | 'onOpenMenu' | 'onFireChange' | 'onOverdrive'>
-> = ({ hud, onOpenMenu, onFireChange, onOverdrive }) => {
-  const [fireActive, setFireActive] = useState(false);
-  const firePointerId = useRef<number | null>(null);
+export const DPadControl: React.FC<DPadControlProps> = ({
+  onDirectionChange,
+  disabled = false,
+}) => {
+  const [activeDir, setActiveDir] = useState<Direction | null>(null);
+  const dpadRef = useRef<HTMLDivElement | null>(null);
+  const activePointerId = useRef<number | null>(null);
 
-  const handleFireDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+  const resolveDirectionFromPoint = (
+    clientX: number,
+    clientY: number
+  ): Direction | null => {
+    const el = dpadRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const dx = clientX - cx;
+    const dy = clientY - cy;
+    const dist = Math.hypot(dx, dy);
+
+    if (dist < rect.width * 0.11) return null;
+
+    if (Math.abs(dx) > Math.abs(dy)) {
+      return dx < 0 ? 'left' : 'right';
+    }
+    return dy < 0 ? 'up' : 'down';
+  };
+
+  const updateDir = (next: Direction | null) => {
+    setActiveDir(next);
+    onDirectionChange(next);
+  };
+
+  const handleDpadPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (disabled) return;
     e.preventDefault();
+    activePointerId.current = e.pointerId;
     e.currentTarget.setPointerCapture(e.pointerId);
-    firePointerId.current = e.pointerId;
-    setFireActive(true);
-    onFireChange(true);
+    const dir = resolveDirectionFromPoint(e.clientX, e.clientY);
+    if (dir && navigator.vibrate) {
+      try {
+        navigator.vibrate(10);
+      } catch {
+        // ignore
+      }
+    }
+    updateDir(dir);
   };
 
-  const handleFireUp = (e: React.PointerEvent<HTMLButtonElement>) => {
-    if (firePointerId.current !== e.pointerId) return;
+  const handleDpadPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (disabled || activePointerId.current !== e.pointerId) return;
     e.preventDefault();
-    firePointerId.current = null;
-    setFireActive(false);
-    onFireChange(false);
+    const dir = resolveDirectionFromPoint(e.clientX, e.clientY);
+    if (dir !== activeDir) {
+      updateDir(dir);
+    }
   };
 
-  const overdriveReady = hud.overdrive >= 100;
+  const handleDpadPointerUpOrCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (disabled || activePointerId.current !== e.pointerId) return;
+    e.preventDefault();
+    activePointerId.current = null;
+    updateDir(null);
+  };
 
   return (
-    <div className="flex h-full flex-col justify-between items-center py-3 px-2 sm:py-4 sm:px-3 select-none">
-      {/* Top-Left: Compact MENU Button */}
-      <button
-        type="button"
-        onClick={onOpenMenu}
-        className="flex items-center justify-center gap-2 min-h-[42px] px-3.5 py-2 rounded-lg border border-emerald-700/40 bg-[#0d1914] text-emerald-50 text-xs sm:text-sm font-semibold tracking-wide hover:bg-[#14271f] active:scale-95 transition-transform whitespace-nowrap shrink-0 cursor-pointer"
-      >
-        <Menu className="w-4 h-4 text-emerald-300" />
-        <span>MENU</span>
-      </button>
+    <div
+      ref={dpadRef}
+      role="group"
+      aria-label="Phím điều hướng D-pad"
+      onPointerDown={handleDpadPointerDown}
+      onPointerMove={handleDpadPointerMove}
+      onPointerUp={handleDpadPointerUpOrCancel}
+      onPointerCancel={handleDpadPointerUpOrCancel}
+      className="relative w-[152px] h-[152px] touch-pad shrink-0 select-none"
+    >
+      <div className="absolute inset-0 rounded-full bg-[#0F1713]/90 border border-white/20 shadow-lg" />
 
-      {/* Bottom-Left: Overdrive + Large Crimson Fire Button */}
-      <div className="flex flex-col items-center gap-2.5 mb-1 sm:mb-2">
-        {/* Overdrive Laser Skill Button */}
-        <button
-          type="button"
-          onPointerDown={(e) => {
-            e.preventDefault();
-            if (overdriveReady) onOverdrive();
-          }}
-          disabled={!overdriveReady}
-          aria-label="Tuyệt kỹ Nộ khí"
-          className={`relative flex items-center justify-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-bold tracking-wide transition-transform whitespace-nowrap shrink-0 ${
-            overdriveReady
-              ? 'bg-sky-500 border-sky-200 text-slate-950 shadow-[0_0_14px_rgba(56,189,248,0.7)] active:scale-95 cursor-pointer'
-              : 'bg-[#0e1a15] border-slate-700/70 text-slate-400 opacity-75 cursor-not-allowed'
-          }`}
-        >
-          <Zap className={`w-3.5 h-3.5 ${overdriveReady ? 'text-slate-950 fill-slate-950' : 'text-sky-400'}`} />
-          <span className="font-mono-hud">{overdriveReady ? 'XUYÊN PHÁ!' : `NỘ ${hud.overdrive}%`}</span>
-        </button>
+      <div className="absolute inset-2 grid grid-cols-3 grid-rows-3 pointer-events-none">
+        {/* UP */}
+        <div className="col-start-2 row-start-1 flex items-center justify-center">
+          <div
+            className={`w-full h-full rounded-t-lg border-t-2 border-x-2 border-[#64748B] flex items-center justify-center transition-transform duration-75 ${
+              activeDir === 'up'
+                ? 'bg-[#334155] translate-y-[1px] text-amber-300'
+                : 'bg-[#1E293B] text-slate-200'
+            }`}
+          >
+            <svg className="w-4 h-4" viewBox="0 0 16 16" fill="currentColor">
+              <path d="M8 3L14 11H2L8 3Z" />
+            </svg>
+          </div>
+        </div>
 
-        {/* Large Glossy Crimson Fire Button */}
-        <button
-          type="button"
-          onPointerDown={handleFireDown}
-          onPointerUp={handleFireUp}
-          onPointerCancel={handleFireUp}
-          aria-label="Bắn đạn"
-          className={`relative w-[74px] h-[74px] sm:w-[86px] sm:h-[86px] rounded-full border-[3px] border-amber-400/90 flex items-center justify-center transition-transform cursor-pointer touch-none ${
-            fireActive ? 'scale-92 brightness-110' : 'scale-100'
-          }`}
-          style={{
-            background:
-              'radial-gradient(circle at 35% 30%, #ff6b6b 0%, #dc2626 48%, #7f1d1d 100%)',
-            boxShadow: fireActive
-              ? '0 0 18px rgba(239,68,68,0.8), inset 0 3px 8px rgba(0,0,0,0.5)'
-              : '0 4px 14px rgba(0,0,0,0.7), inset 0 2px 6px rgba(255,255,255,0.35)',
-          }}
-        >
-          {/* Classic Rocket / Shell Burst SVG matching reference */}
-          <svg viewBox="0 0 40 40" className="w-10 h-10 sm:w-11 sm:h-11 drop-shadow">
-            <path
-              d="M27 9L17 19L15 15L11 21L6 19L11 24L8 29L15 26L18 32L21 26L26 28L22 22L31 13L27 9Z"
-              fill="#ffffff"
-            />
-            <polygon points="31,8 22,13 26,17" fill="#fef08a" />
-          </svg>
-        </button>
+        {/* LEFT */}
+        <div className="col-start-1 row-start-2 flex items-center justify-center">
+          <div
+            className={`w-full h-full rounded-l-lg border-y-2 border-l-2 border-[#64748B] flex items-center justify-center transition-transform duration-75 ${
+              activeDir === 'left'
+                ? 'bg-[#334155] translate-x-[1px] text-amber-300'
+                : 'bg-[#1E293B] text-slate-200'
+            }`}
+          >
+            <svg className="w-4 h-4" viewBox="0 0 16 16" fill="currentColor">
+              <path d="M3 8L11 2V14L3 8Z" />
+            </svg>
+          </div>
+        </div>
+
+        {/* CENTER */}
+        <div className="col-start-2 row-start-2 bg-[#1E293B] flex items-center justify-center">
+          <div className="w-4 h-4 rounded-full bg-[#0F172A] border border-[#475569]" />
+        </div>
+
+        {/* RIGHT */}
+        <div className="col-start-3 row-start-2 flex items-center justify-center">
+          <div
+            className={`w-full h-full rounded-r-lg border-y-2 border-r-2 border-[#64748B] flex items-center justify-center transition-transform duration-75 ${
+              activeDir === 'right'
+                ? 'bg-[#334155] -translate-x-[1px] text-amber-300'
+                : 'bg-[#1E293B] text-slate-200'
+            }`}
+          >
+            <svg className="w-4 h-4" viewBox="0 0 16 16" fill="currentColor">
+              <path d="M13 8L5 2V14L13 8Z" />
+            </svg>
+          </div>
+        </div>
+
+        {/* DOWN */}
+        <div className="col-start-2 row-start-3 flex items-center justify-center">
+          <div
+            className={`w-full h-full rounded-b-lg border-b-2 border-x-2 border-[#64748B] flex items-center justify-center transition-transform duration-75 ${
+              activeDir === 'down'
+                ? 'bg-[#334155] -translate-y-[1px] text-amber-300'
+                : 'bg-[#1E293B] text-slate-200'
+            }`}
+          >
+            <svg className="w-4 h-4" viewBox="0 0 16 16" fill="currentColor">
+              <path d="M8 13L14 5H2L8 13Z" />
+            </svg>
+          </div>
+        </div>
       </div>
     </div>
   );
 };
 
-export const RightBezelControls: React.FC<
-  Pick<TouchControlsProps, 'hud' | 'onDirectionChange' | 'onToggleAllyTactic'>
-> = ({ hud, onDirectionChange, onToggleAllyTactic }) => {
-  const dpadRef = useRef<HTMLDivElement | null>(null);
-  const activePointerId = useRef<number | null>(null);
-  const [activeDir, setActiveDir] = useState<Direction | null>(null);
+interface BombButtonProps {
+  onBombPress: () => void;
+  disabled?: boolean;
+}
 
-  const computeDirFromPointer = useCallback(
-    (clientX: number, clientY: number) => {
-      const el = dpadRef.current;
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-      const dx = clientX - cx;
-      const dy = clientY - cy;
-      const dist = Math.hypot(dx, dy);
+export const BombButton: React.FC<BombButtonProps> = ({
+  onBombPress,
+  disabled = false,
+}) => {
+  const [bombPressed, setBombPressed] = useState(false);
 
-      if (dist < 10) {
-        setActiveDir(null);
-        onDirectionChange(null);
-        return;
-      }
-
-      let dir: Direction;
-      if (Math.abs(dx) > Math.abs(dy)) {
-        dir = dx > 0 ? Direction.RIGHT : Direction.LEFT;
-      } else {
-        dir = dy > 0 ? Direction.DOWN : Direction.UP;
-      }
-
-      setActiveDir(dir);
-      onDirectionChange(dir);
-    },
-    [onDirectionChange]
-  );
-
-  const handlePadDown = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handleBombPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (disabled) return;
     e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    activePointerId.current = e.pointerId;
-    computeDirFromPointer(e.clientX, e.clientY);
+    setBombPressed(true);
+    if (navigator.vibrate) {
+      try {
+        navigator.vibrate(18);
+      } catch {
+        // ignore
+      }
+    }
+    onBombPress();
   };
 
-  const handlePadMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (activePointerId.current !== e.pointerId) return;
+  const handleBombPointerEnd = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (disabled) return;
     e.preventDefault();
-    computeDirFromPointer(e.clientX, e.clientY);
-  };
-
-  const handlePadUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (activePointerId.current !== e.pointerId) return;
-    e.preventDefault();
-    activePointerId.current = null;
-    setActiveDir(null);
-    onDirectionChange(null);
+    setBombPressed(false);
   };
 
   return (
-    <div className="flex h-full flex-col justify-between items-center py-2.5 px-2 sm:py-3.5 sm:px-3 select-none">
-      {/* Top-Right: HUD Panel + Quick Ally AI Tactic Toggle */}
-      <div className="w-full max-w-[168px] flex flex-col gap-1.5">
-        <div className="w-full rounded-lg border border-emerald-700/40 bg-[#0d1814] px-2.5 py-2 text-[11px] sm:text-xs">
-          <div className="flex items-center justify-between border-b border-emerald-900/50 pb-1 mb-1">
-            <span className="font-bold text-emerald-300 tracking-wide">
-              MÀN {hud.stage}
-            </span>
-            <span className="font-mono-hud text-slate-300 text-[11px]">
-              ĐỊCH {hud.enemiesRemaining}
-            </span>
-          </div>
+    <button
+      type="button"
+      aria-label="Đặt bom"
+      onPointerDown={handleBombPointerDown}
+      onPointerUp={handleBombPointerEnd}
+      onPointerLeave={handleBombPointerEnd}
+      onPointerCancel={handleBombPointerEnd}
+      className={`touch-pad w-[84px] h-[84px] rounded-full border-4 border-[#7F1D1D] flex flex-col items-center justify-center shadow-[0_5px_0_#450A0A] transition-transform duration-75 select-none shrink-0 cursor-pointer ${
+        bombPressed
+          ? 'bg-[#DC2626] translate-y-[4px] shadow-[0_1px_0_#450A0A]'
+          : 'bg-[#EF4444] hover:bg-[#F87171]'
+      }`}
+    >
+      <svg className="w-7 h-7 mb-0.5" viewBox="0 0 24 24" fill="none">
+        <rect x="7" y="9" width="10" height="10" rx="4" fill="#111827" />
+        <rect x="9" y="11" width="3" height="3" fill="#94A3B8" />
+        <rect x="10" y="6" width="4" height="3" fill="#475569" />
+        <rect x="13" y="4" width="3" height="2" fill="#F59E0B" />
+        <rect x="16" y="2" width="3" height="3" fill="#FEF08A" />
+      </svg>
+      <span className="font-arcade text-[11px] font-bold tracking-wider text-white leading-none">
+        ĐẶT BOM
+      </span>
+    </button>
+  );
+};
 
-          <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 font-mono-hud text-[11px]">
-            <div className="flex items-center justify-between text-slate-300">
-              <span>TIME</span>
-              <span className="text-white font-bold">{hud.timeLeft}</span>
-            </div>
-            <div className="flex items-center justify-between text-rose-400">
-              <span>♥ LEFT</span>
-              <span className="text-white font-bold">{hud.lives}</span>
-            </div>
-            <div className="col-span-2 flex items-center justify-between text-slate-300">
-              <span>SCORE</span>
-              <span className="text-amber-400 font-bold">
-                {String(hud.score).padStart(6, '0')}
-              </span>
-            </div>
-          </div>
+interface DetonateButtonProps {
+  onDetonatePress: () => void;
+  hasRemote: boolean;
+  activeBombs: number;
+  editing?: boolean;
+}
 
-          {/* Upgrade Tier & Overdrive Bar */}
-          <div className="mt-1.5 pt-1 border-t border-emerald-900/40 flex items-center justify-between text-[10px] font-mono-hud">
-            <span className="text-amber-300">★ CẤP {hud.weaponLevel + 1}</span>
-            <span className={hud.overdrive >= 100 ? 'text-sky-300 font-bold' : 'text-slate-400'}>
-              NỘ {hud.overdrive}%
-            </span>
-          </div>
-          <div className="mt-1 h-1.5 w-full rounded-full bg-slate-900 overflow-hidden">
-            <div
-              className={`h-full transition-all duration-100 ${
-                hud.overdrive >= 100 ? 'bg-sky-400' : 'bg-amber-400'
-              }`}
-              style={{ width: `${hud.overdrive}%` }}
-            />
-          </div>
+export const DetonateButton: React.FC<DetonateButtonProps> = ({
+  onDetonatePress,
+  hasRemote,
+  activeBombs,
+  editing = false,
+}) => {
+  const [detonatePressed, setDetonatePressed] = useState(false);
 
-          {/* Boss HP Strip when on Boss Stage */}
-          {hud.isBossStage && hud.bossMaxHp > 0 && (
-            <div className="mt-1.5 pt-1 border-t border-rose-900/50">
-              <div className="flex items-center justify-between text-[10px] font-mono-hud text-rose-300">
-                <span>BOSS</span>
-                <span>
-                  {hud.bossHp}/{hud.bossMaxHp}
-                </span>
-              </div>
-              <div className="mt-0.5 h-1.5 w-full rounded-full bg-slate-900 overflow-hidden">
-                <div
-                  className="h-full bg-rose-500 transition-all duration-100"
-                  style={{ width: `${Math.round((hud.bossHp / hud.bossMaxHp) * 100)}%` }}
-                />
-              </div>
-            </div>
-          )}
-        </div>
+  const handleDetonatePointerDown = (
+    e: React.PointerEvent<HTMLButtonElement>
+  ) => {
+    if (editing || !hasRemote) return;
+    e.preventDefault();
+    setDetonatePressed(true);
+    if (navigator.vibrate) {
+      try {
+        navigator.vibrate(22);
+      } catch {
+        // ignore
+      }
+    }
+    onDetonatePress();
+  };
 
-        {/* Quick Ally AI Tactic Toggle */}
-        <button
-          type="button"
-          onClick={onToggleAllyTactic}
-          className={`w-full flex items-center justify-center gap-1.5 min-h-[34px] px-2 py-1 rounded-md border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-            hud.allyTactic === 'ATTACK'
-              ? 'bg-emerald-950/80 border-emerald-600/60 text-emerald-200 hover:bg-emerald-900/70'
-              : 'bg-sky-950/80 border-sky-500/60 text-sky-200 hover:bg-sky-900/70'
+  const handleDetonatePointerEnd = (
+    e: React.PointerEvent<HTMLButtonElement>
+  ) => {
+    if (editing) return;
+    e.preventDefault();
+    setDetonatePressed(false);
+  };
+
+  const canDetonateNow = hasRemote && activeBombs > 0;
+
+  return (
+    <button
+      type="button"
+      disabled={!editing && !hasRemote}
+      aria-label="Kích nổ bom"
+      onPointerDown={handleDetonatePointerDown}
+      onPointerUp={handleDetonatePointerEnd}
+      onPointerLeave={handleDetonatePointerEnd}
+      onPointerCancel={handleDetonatePointerEnd}
+      className={`touch-pad w-[68px] h-[68px] rounded-full border-3 flex flex-col items-center justify-center gap-0.5 transition-transform duration-75 select-none shrink-0 ${
+        !hasRemote && !editing
+          ? 'border-dashed border-white/25 bg-[#0F1713]/85 text-slate-400 cursor-not-allowed opacity-75'
+          : canDetonateNow
+            ? `border-amber-300 bg-sky-500 text-slate-950 shadow-[0_4px_0_#0369A1] cursor-pointer ${
+                detonatePressed
+                  ? 'translate-y-[3px] shadow-[0_1px_0_#0369A1]'
+                  : 'animate-pulse'
+              }`
+            : `border-sky-400/70 bg-sky-900/90 text-sky-100 shadow-[0_3px_0_#0C4A6E] cursor-pointer ${
+                detonatePressed ? 'translate-y-[2px]' : ''
+              }`
+      }`}
+    >
+      <svg className="w-5 h-5" viewBox="0 0 16 16" fill="currentColor">
+        <path d="M9.5 1L3 9h4.5L6.5 15L13 7H8.5L9.5 1Z" />
+      </svg>
+      <span className="font-arcade text-[10px] font-bold tracking-wide leading-none">
+        KÍCH NỔ
+      </span>
+    </button>
+  );
+};
+
+interface DraggableControlWrapperProps {
+  id: ControlId;
+  label: string;
+  position: NormalizedPoint | null;
+  defaultPositionStyle: React.CSSProperties;
+  defaultOrigin: string;
+  baseW: number;
+  baseH: number;
+  viewW: number;
+  viewH: number;
+  scale: number;
+  opacity: number;
+  safeTop?: number;
+  editing: boolean;
+  isActiveDrag: boolean;
+  onDragStart: (id: ControlId) => void;
+  onPositionChange: (id: ControlId, next: NormalizedPoint) => void;
+  onDragEnd: () => void;
+  children: React.ReactNode;
+}
+
+export const DraggableControlWrapper: React.FC<DraggableControlWrapperProps> = ({
+  id,
+  label,
+  position,
+  defaultPositionStyle,
+  defaultOrigin,
+  baseW,
+  baseH,
+  viewW,
+  viewH,
+  scale,
+  opacity,
+  safeTop = 40,
+  editing,
+  isActiveDrag,
+  onDragStart,
+  onPositionChange,
+  onDragEnd,
+  children,
+}) => {
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const pointerIdRef = useRef<number | null>(null);
+  const grabOffsetRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!editing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const el = wrapperRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const centerX = rect.left + rect.width / 2;
+    const centerY = rect.top + rect.height / 2;
+    grabOffsetRef.current = {
+      x: e.clientX - centerX,
+      y: e.clientY - centerY,
+    };
+    pointerIdRef.current = e.pointerId;
+    el.setPointerCapture(e.pointerId);
+    onDragStart(id);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!editing || pointerIdRef.current !== e.pointerId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const rawCx = e.clientX - grabOffsetRef.current.x;
+    const rawCy = e.clientY - grabOffsetRef.current.y;
+    const bounds = getControlBounds(viewW, viewH, baseW, baseH, scale, safeTop);
+    const cx = Math.max(bounds.minCx, Math.min(bounds.maxCx, rawCx));
+    const cy = Math.max(bounds.minCy, Math.min(bounds.maxCy, rawCy));
+    const nx =
+      bounds.maxCx > bounds.minCx
+        ? (cx - bounds.minCx) / (bounds.maxCx - bounds.minCx)
+        : 0.5;
+    const ny =
+      bounds.maxCy > bounds.minCy
+        ? (cy - bounds.minCy) / (bounds.maxCy - bounds.minCy)
+        : 0.5;
+    onPositionChange(id, { nx, ny });
+  };
+
+  const handlePointerUpOrCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!editing || pointerIdRef.current !== e.pointerId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    pointerIdRef.current = null;
+    onDragEnd();
+  };
+
+  let positionedStyle: React.CSSProperties;
+  if (position) {
+    const { cx, cy } = resolveControlCenter(
+      position,
+      viewW,
+      viewH,
+      baseW,
+      baseH,
+      scale,
+      safeTop
+    );
+    positionedStyle = {
+      left: `${cx}px`,
+      top: `${cy}px`,
+      transform: `translate(-50%, -50%) scale(${scale})`,
+      transformOrigin: 'center center',
+      opacity: editing ? Math.max(0.88, opacity) : opacity,
+    };
+  } else {
+    positionedStyle = {
+      ...defaultPositionStyle,
+      transform: `scale(${scale})`,
+      transformOrigin: defaultOrigin,
+      opacity: editing ? Math.max(0.88, opacity) : opacity,
+    };
+  }
+
+  return (
+    <div
+      ref={wrapperRef}
+      style={positionedStyle}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUpOrCancel}
+      onPointerCancel={handlePointerUpOrCancel}
+      className={`absolute z-20 touch-pad select-none ${
+        editing
+          ? `cursor-grab active:cursor-grabbing rounded-full p-1 border-2 border-dashed ${
+              isActiveDrag
+                ? 'border-emerald-400 bg-emerald-500/15 z-30'
+                : 'border-amber-400/90 bg-black/25'
+            }`
+          : ''
+      }`}
+    >
+      {editing && (
+        <div
+          className={`absolute -top-6 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-arcade font-bold whitespace-nowrap pointer-events-none shadow ${
+            isActiveDrag
+              ? 'bg-emerald-400 text-slate-950'
+              : 'bg-amber-400 text-slate-950'
           }`}
         >
-          {hud.allyTactic === 'ATTACK' ? (
-            <>
-              <Swords className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <span>AI: Tấn công tự do</span>
-            </>
-          ) : (
-            <>
-              <Shield className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-              <span>AI: Thủ căn cứ</span>
-            </>
-          )}
-        </button>
+          <Move className="w-2.5 h-2.5" />
+          <span>{label}</span>
+        </div>
+      )}
+      <div className={editing ? 'pointer-events-none' : ''}>{children}</div>
+    </div>
+  );
+};
+
+interface ControlLayoutToolbarProps {
+  draft: ControlLayoutConfig;
+  draggingLabel: string | null;
+  onChangeScale: (scale: number) => void;
+  onChangeOpacity: (opacity: number) => void;
+  onReset: () => void;
+  onCancel: () => void;
+  onSave: () => void;
+}
+
+export const ControlLayoutToolbar: React.FC<ControlLayoutToolbarProps> = ({
+  draft,
+  draggingLabel,
+  onChangeScale,
+  onChangeOpacity,
+  onReset,
+  onCancel,
+  onSave,
+}) => {
+  const scaleOptions = [
+    { label: 'Nhỏ', value: 0.85 },
+    { label: 'Vừa', value: 1.0 },
+    { label: 'Lớn', value: 1.15 },
+  ];
+  const opacityOptions = [
+    { label: '50%', value: 0.5 },
+    { label: '70%', value: 0.7 },
+    { label: '90%', value: 0.9 },
+    { label: '100%', value: 1.0 },
+  ];
+
+  return (
+    <div
+      role="dialog"
+      aria-label="Tùy chỉnh vị trí phím điều khiển"
+      className="absolute top-2 left-1/2 -translate-x-1/2 z-40 w-[min(94vw,640px)] rounded-xl border border-white/20 bg-[#131C16]/95 px-3 py-2.5 shadow-2xl select-none"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-300">
+          <Move className="w-4 h-4 shrink-0" />
+          <span>
+            {draggingLabel
+              ? `Đang kéo: ${draggingLabel}`
+              : 'Kéo thả D-pad, Đặt bom và Kích nổ tới vị trí vừa tay'}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onReset}
+            className="flex items-center gap-1 rounded-lg border border-white/15 bg-white/10 hover:bg-white/15 px-2.5 py-1.5 text-xs font-semibold text-slate-200 cursor-pointer whitespace-nowrap"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Mặc định
+          </button>
+          <button
+            type="button"
+            onClick={onCancel}
+            className="flex items-center gap-1 rounded-lg border border-white/15 bg-white/10 hover:bg-white/15 px-2.5 py-1.5 text-xs font-semibold text-slate-200 cursor-pointer whitespace-nowrap"
+          >
+            <X className="w-3.5 h-3.5" />
+            Hủy
+          </button>
+          <button
+            type="button"
+            onClick={onSave}
+            className="flex items-center gap-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 px-3 py-1.5 font-arcade text-xs font-bold text-slate-950 cursor-pointer whitespace-nowrap"
+          >
+            <Check className="w-3.5 h-3.5" />
+            Lưu
+          </button>
+        </div>
       </div>
 
-      {/* Bottom-Right: Continuous-Slide Circular Cross D-Pad */}
-      <div
-        ref={dpadRef}
-        onPointerDown={handlePadDown}
-        onPointerMove={handlePadMove}
-        onPointerUp={handlePadUp}
-        onPointerCancel={handlePadUp}
-        role="group"
-        aria-label="Phím di chuyển 4 hướng"
-        className="relative w-[118px] h-[118px] sm:w-[136px] sm:h-[136px] rounded-full border border-slate-600/60 bg-[#0c1614]/80 flex items-center justify-center touch-none cursor-pointer"
-      >
-        {/* Cross Arms */}
-        {/* Vertical Arm */}
-        <div className="absolute w-[36%] h-[84%] rounded-md bg-[#263244] border border-slate-500/40" />
-        {/* Horizontal Arm */}
-        <div className="absolute h-[36%] w-[84%] rounded-md bg-[#263244] border border-slate-500/40" />
-        {/* Inner Cross Fill to hide seam */}
-        <div className="absolute w-[34%] h-[82%] rounded-md bg-[#263244]" />
-        <div className="absolute h-[34%] w-[82%] rounded-md bg-[#263244]" />
-
-        {/* Directional Highlight & Triangles */}
-        <div
-          className={`absolute top-[11%] flex items-center justify-center w-7 h-7 rounded ${
-            activeDir === Direction.UP ? 'bg-emerald-500/35' : ''
-          }`}
-        >
-          <span className="text-[10px] text-slate-100 leading-none">▲</span>
-        </div>
-        <div
-          className={`absolute bottom-[11%] flex items-center justify-center w-7 h-7 rounded ${
-            activeDir === Direction.DOWN ? 'bg-emerald-500/35' : ''
-          }`}
-        >
-          <span className="text-[10px] text-slate-100 leading-none">▼</span>
-        </div>
-        <div
-          className={`absolute left-[11%] flex items-center justify-center w-7 h-7 rounded ${
-            activeDir === Direction.LEFT ? 'bg-emerald-500/35' : ''
-          }`}
-        >
-          <span className="text-[10px] text-slate-100 leading-none">◀</span>
-        </div>
-        <div
-          className={`absolute right-[11%] flex items-center justify-center w-7 h-7 rounded ${
-            activeDir === Direction.RIGHT ? 'bg-emerald-500/35' : ''
-          }`}
-        >
-          <span className="text-[10px] text-slate-100 leading-none">▶</span>
+      <div className="mt-2 flex flex-wrap items-center gap-3 border-t border-white/10 pt-2 text-[11px]">
+        <div className="flex items-center gap-1.5">
+          <span className="text-slate-300 font-medium">Cỡ nút:</span>
+          <div className="flex items-center gap-1 rounded-lg bg-black/40 p-0.5">
+            {scaleOptions.map((opt) => {
+              const active = Math.abs(draft.scale - opt.value) < 0.02;
+              return (
+                <button
+                  key={opt.label}
+                  type="button"
+                  onClick={() => onChangeScale(opt.value)}
+                  className={`rounded-md px-2 py-1 font-semibold transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        {/* Center Pivot */}
-        <div className="relative z-10 w-5 h-5 rounded-full border border-slate-500/60 bg-[#1e293b]" />
+        <div className="flex items-center gap-1.5">
+          <span className="text-slate-300 font-medium">Độ mờ:</span>
+          <div className="flex items-center gap-1 rounded-lg bg-black/40 p-0.5">
+            {opacityOptions.map((opt) => {
+              const active = Math.abs(draft.opacity - opt.value) < 0.05;
+              return (
+                <button
+                  key={opt.label}
+                  type="button"
+                  onClick={() => onChangeOpacity(opt.value)}
+                  className={`rounded-md px-2 py-1 font-mono-arcade font-semibold transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-sky-400 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </div>
     </div>
+  );
+};
+
+interface CornerMenuButtonProps {
+  onMenuPress: () => void;
+  dimmed?: boolean;
+  solid?: boolean;
+}
+
+export const CornerMenuButton: React.FC<CornerMenuButtonProps> = ({
+  onMenuPress,
+  dimmed = false,
+  solid = false,
+}) => {
+  return (
+    <button
+      type="button"
+      onClick={dimmed ? undefined : onMenuPress}
+      disabled={dimmed}
+      aria-label="Mở menu game"
+      className={`flex items-center justify-center gap-1.5 rounded-lg border border-white/25 bg-[#121C16]/90 px-3 py-1.5 min-h-[38px] text-xs font-bold tracking-wider text-slate-100 shadow-md transition-all select-none ${
+        dimmed
+          ? 'opacity-40 border-dashed cursor-default'
+          : solid
+            ? 'opacity-100 hover:bg-[#1B2A21] active:translate-y-0.5 cursor-pointer'
+            : 'opacity-70 hover:opacity-100 active:opacity-100 active:translate-y-0.5 cursor-pointer'
+      }`}
+    >
+      <Menu className="w-4 h-4 text-amber-300" />
+      <span className="font-arcade">MENU</span>
+    </button>
   );
 };

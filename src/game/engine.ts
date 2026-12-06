@@ -1,1694 +1,221 @@
-import { getLevel, parseMapGrid } from './levels';
-import { sound } from './sound';
+import { retroAudio } from '../audio/retroAudio';
+import { renderWorld } from './sprites';
 import {
-  drawBullets,
-  drawBushLayer,
-  drawExplosions,
-  drawLasers,
-  drawMines,
-  drawPowerUps,
-  drawTank,
-  drawTileBaseLayer,
-} from './sprites';
-import {
-  AllyTactic,
-  Bullet,
-  CANVAS_HEIGHT,
-  CANVAS_WIDTH,
+  BOMB_FUSE_SECONDS,
+  BONUS_TIME_SECONDS,
+  Bomb,
+  BrickBreakAnim,
+  COMPACT_GRID_COLS,
+  DIFFICULTY_CONFIG,
+  DifficultyLevel,
   Direction,
-  EAGLE_COL,
-  EAGLE_ROW,
+  Enemy,
   EnemyType,
-  Explosion,
+  ExitDoor,
+  FLAME_DURATION_SECONDS,
+  Flame,
+  FlameTile,
   FloatingText,
-  GamePhase,
-  GRID_COLS,
   GRID_ROWS,
-  HALF_TILE,
+  GameStatus,
+  HiddenCell,
   HudSnapshot,
   InputState,
-  LaserBeam,
-  Mine,
+  MapMode,
   Particle,
-  PowerUp,
+  Player,
   PowerUpType,
-  Tank,
-  TankFaction,
+  RevealedItem,
+  STAGE_TIME_SECONDS,
+  SavedGameState,
   TILE_SIZE,
   TileType,
+  WIDE_GRID_COLS,
 } from './types';
 
-const ENEMY_SPAWN_COLS = [0, 9, 18];
-const HIGH_SCORE_KEY = 'battle_city_1990_highscore';
+const HIGH_SCORE_KEY = 'bomberman85_highscore';
+const SAVED_GAME_KEY = 'bomberman85_saved_game_v1';
 
-const DIR_DX: Record<Direction, number> = {
-  [Direction.UP]: 0,
-  [Direction.RIGHT]: 1,
-  [Direction.DOWN]: 0,
-  [Direction.LEFT]: -1,
+const DIR_DELTAS: Record<Direction, { dc: number; dr: number }> = {
+  up: { dc: 0, dr: -1 },
+  down: { dc: 0, dr: 1 },
+  left: { dc: -1, dr: 0 },
+  right: { dc: 1, dr: 0 },
 };
 
-const DIR_DY: Record<Direction, number> = {
-  [Direction.UP]: -1,
-  [Direction.RIGHT]: 0,
-  [Direction.DOWN]: 1,
-  [Direction.LEFT]: 0,
-};
+const ALL_DIRS: Direction[] = ['up', 'down', 'left', 'right'];
 
-const ENEMY_SCORE: Record<EnemyType, number> = {
-  [EnemyType.BASIC]: 100,
-  [EnemyType.FAST]: 200,
-  [EnemyType.RAPID]: 300,
-  [EnemyType.ARMOR]: 400,
-  [EnemyType.BOSS]: 2000,
-};
-
-export class BattleCityEngine {
-  private canvas: HTMLCanvasElement;
-  private ctx: CanvasRenderingContext2D;
-  private onHudUpdate: (hud: HudSnapshot) => void;
-
-  private rafId: number | null = null;
-  private lastTimestamp: number = 0;
-  private animTime: number = 0;
-  private hudSyncTimer: number = 0;
-
-  private phase: GamePhase = 'TITLE';
+export class BombermanEngine {
+  private status: GameStatus = 'TITLE';
+  private mapMode: MapMode = 'WIDE';
+  private difficulty: DifficultyLevel = 'NORMAL';
   private stage: number = 1;
-  private timeLeft: number = 240;
-  private lives: number = 3;
+  private isBonusStage: boolean = false;
+  private pendingBonusStage: boolean = false;
   private score: number = 0;
   private highScore: number = 0;
-  private overdrive: number = 0;
-  private playerWeaponLevel: number = 0;
-  private allyTactic: AllyTactic = 'ATTACK';
-  private isBossStage: boolean = false;
+  private timeLeft: number = STAGE_TIME_SECONDS;
+  private stageClearBonus: number = 0;
+  private pontanActive: boolean = false;
+  private stageStartSnapshot: SavedGameState | null = null;
 
-  private tiles: TileType[][] = [];
-  private subMask: number[][] = [];
-  private eagleDead: boolean = false;
-
-  private tanks: Tank[] = [];
-  private bullets: Bullet[] = [];
-  private lasers: LaserBeam[] = [];
-  private powerUps: PowerUp[] = [];
-  private mines: Mine[] = [];
-  private particles: Particle[] = [];
-  private explosions: Explosion[] = [];
-  private floatingTexts: FloatingText[] = [];
-
-  private enemyQueue: EnemyType[] = [];
-  private totalEnemiesInStage: number = 0;
-  private enemySpawnTimer: number = 0;
-  private spawnIndex: number = 0;
-  private enemiesSpawnedCount: number = 0;
-
-  private allyRespawnTimer: number = 0;
-  private playerRespawnTimer: number = 0;
-
-  private freezeTimer: number = 0;
-  private shovelTimer: number = 0;
-  private stageIntroTimer: number = 0;
-  private stageClearTimer: number = 0;
-
-  private hitstopTimer: number = 0;
-  private shakeTimer: number = 0;
-  private shakeIntensity: number = 0;
-
-  private stageKills: Record<EnemyType, number> = {
-    [EnemyType.BASIC]: 0,
-    [EnemyType.FAST]: 0,
-    [EnemyType.RAPID]: 0,
-    [EnemyType.ARMOR]: 0,
-    [EnemyType.BOSS]: 0,
+  private grid: TileType[][] = [];
+  private hiddenCells: Map<string, HiddenCell> = new Map();
+  private revealedItems: RevealedItem[] = [];
+  private door: ExitDoor = {
+    col: 1,
+    row: 1,
+    revealed: false,
+    unlocked: false,
+    hitImmunity: 0,
   };
+
+  private player: Player;
+  private bombs: Bomb[] = [];
+  private flames: Flame[] = [];
+  private enemies: Enemy[] = [];
+  private brickAnims: BrickBreakAnim[] = [];
+  private particles: Particle[] = [];
+  private popups: FloatingText[] = [];
 
   private nextEntityId: number = 1;
+  private totalTime: number = 0;
+  private stageIntroTimer: number = 0;
+  private hitstopTimer: number = 0;
+  private shakeTimer: number = 0;
+  private shakeMagnitude: number = 0;
+  private stageClearDelay: number = 0;
+  private bonusWaveTimer: number = 0;
 
-  public input: InputState = {
-    up: false,
-    down: false,
-    left: false,
-    right: false,
-    fireHeld: false,
-    fireJustPressed: false,
-    overdriveJustPressed: false,
-  };
+  // Smooth scrolling camera (in world pixels)
+  private camX: number = 0;
+  private camY: number = 0;
+  private lastCamW: number = 528;
+  private lastCamH: number = 297;
 
-  constructor(canvas: HTMLCanvasElement, onHudUpdate: (hud: HudSnapshot) => void) {
-    this.canvas = canvas;
-    const context = canvas.getContext('2d');
-    if (!context) {
-      throw new Error('Could not acquire 2D canvas context');
-    }
-    this.ctx = context;
-    this.ctx.imageSmoothingEnabled = false;
-    this.onHudUpdate = onHudUpdate;
+  // Track previous input axes for responsive dual-key cornering
+  private prevInputDx: number = 0;
+  private prevInputDy: number = 0;
 
+  // Demo attract mode timer for Title screen
+  private demoTimer: number = 0;
+
+  private onHudChange: (hud: HudSnapshot) => void;
+  private lastHudPush: number = 0;
+
+  constructor(
+    onHudChange: (hud: HudSnapshot) => void,
+    initialMapMode: MapMode = 'WIDE',
+    initialDifficulty: DifficultyLevel = 'NORMAL'
+  ) {
+    this.onHudChange = onHudChange;
+    this.mapMode = initialMapMode;
+    this.difficulty = initialDifficulty;
     try {
       const saved = localStorage.getItem(HIGH_SCORE_KEY);
-      if (saved) this.highScore = parseInt(saved, 10) || 0;
+      if (saved) this.highScore = Math.max(0, parseInt(saved, 10) || 0);
     } catch {
-      // ignore storage errors
+      this.highScore = 0;
     }
-
-    this.loadStageMapOnly(1);
-    this.emitHud();
+    this.player = this.createFreshPlayer();
+    this.setupStage(1, true, false);
+    this.snapCamera();
+    this.pushHud(true);
   }
 
-  public startLoop(): void {
-    if (this.rafId !== null) return;
-    this.lastTimestamp = performance.now();
-    const tick = (now: number) => {
-      const rawDt = (now - this.lastTimestamp) / 1000;
-      this.lastTimestamp = now;
-      const dt = Math.min(Math.max(rawDt, 0), 0.05);
-      this.update(dt);
-      this.render();
-      this.rafId = requestAnimationFrame(tick);
-    };
-    this.rafId = requestAnimationFrame(tick);
+  private get gridCols(): number {
+    return this.mapMode === 'COMPACT' ? COMPACT_GRID_COLS : WIDE_GRID_COLS;
   }
 
-  public destroy(): void {
-    if (this.rafId !== null) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = null;
-    }
-    sound.stopEngine();
+  private get worldWidth(): number {
+    return this.gridCols * TILE_SIZE;
   }
 
-  public startNewGame(startStage: number = 1): void {
-    sound.unlock();
-    this.stage = startStage;
-    this.lives = 3;
-    this.score = 0;
-    this.overdrive = 0;
-    this.playerWeaponLevel = startStage >= 5 ? 2 : 0; // Boss challenge grants starter Lv2 cannon
-    this.beginStage(startStage);
+  private get worldHeight(): number {
+    return GRID_ROWS * TILE_SIZE;
   }
 
-  public nextStage(): void {
-    this.stage += 1;
-    this.beginStage(this.stage);
+  public getMapMode(): MapMode {
+    return this.mapMode;
   }
 
-  public pauseGame(): void {
-    if (this.phase === 'PLAYING') {
-      this.phase = 'PAUSED';
-      sound.stopEngine();
-      this.emitHud();
-    }
-  }
-
-  public resumeGame(): void {
-    if (this.phase === 'PAUSED') {
-      sound.unlock();
-      this.phase = 'PLAYING';
-      this.emitHud();
-    }
-  }
-
-  public returnToTitle(): void {
-    this.phase = 'TITLE';
-    sound.stopEngine();
-    this.loadStageMapOnly(1);
-    this.emitHud();
-  }
-
-  public toggleAllyTactic(): AllyTactic {
-    this.allyTactic = this.allyTactic === 'ATTACK' ? 'DEFEND' : 'ATTACK';
-    this.emitHud();
-    return this.allyTactic;
-  }
-
-  public toggleMute(): boolean {
-    const m = sound.toggleMute();
-    this.emitHud();
-    return m;
-  }
-
-  public clearInputs(): void {
-    this.input.up = false;
-    this.input.down = false;
-    this.input.left = false;
-    this.input.right = false;
-    this.input.fireHeld = false;
-    this.input.fireJustPressed = false;
-    this.input.overdriveJustPressed = false;
-  }
-
-  private loadStageMapOnly(stageNum: number): void {
-    const level = getLevel(stageNum);
-    const parsed = parseMapGrid(level.map);
-    this.tiles = parsed.tiles;
-    this.subMask = parsed.subMask;
-    this.eagleDead = false;
-    this.tanks = [];
-    this.bullets = [];
-    this.lasers = [];
-    this.powerUps = [];
-    this.mines = [];
-    this.particles = [];
-    this.explosions = [];
-    this.floatingTexts = [];
-    this.spawnPlayerTank(true);
-    this.spawnAllyTank();
-  }
-
-  private beginStage(stageNum: number): void {
-    const level = getLevel(stageNum);
-    const parsed = parseMapGrid(level.map);
-    this.tiles = parsed.tiles;
-    this.subMask = parsed.subMask;
-    this.isBossStage = level.isBossStage;
-    this.eagleDead = false;
-    this.timeLeft = level.isBossStage ? 300 : 240;
-
-    this.tanks = [];
-    this.bullets = [];
-    this.lasers = [];
-    this.powerUps = [];
-    this.mines = [];
-    this.particles = [];
-    this.explosions = [];
-    this.floatingTexts = [];
-
-    if (level.initialMines) {
-      for (const m of level.initialMines) {
-        this.mines.push({
-          id: this.nextEntityId++,
-          x: m.col * TILE_SIZE + HALF_TILE,
-          y: m.row * TILE_SIZE + HALF_TILE,
-          armTimer: 0,
-          faction: 'ENEMY',
-          blinkTimer: 0,
-        });
-      }
-    }
-
-    this.enemyQueue = [...level.enemies];
-    this.totalEnemiesInStage = this.enemyQueue.length;
-    this.enemySpawnTimer = 0.6;
-    this.spawnIndex = 0;
-    this.enemiesSpawnedCount = 0;
-
-    this.freezeTimer = 0;
-    this.shovelTimer = 0;
-    this.allyRespawnTimer = 0;
-    this.playerRespawnTimer = 0;
-    this.hitstopTimer = 0;
-    this.shakeTimer = 0;
-
-    this.stageKills = {
-      [EnemyType.BASIC]: 0,
-      [EnemyType.FAST]: 0,
-      [EnemyType.RAPID]: 0,
-      [EnemyType.ARMOR]: 0,
-      [EnemyType.BOSS]: 0,
-    };
-
-    this.spawnPlayerTank(true);
-    this.spawnAllyTank();
-
-    this.phase = 'STAGE_INTRO';
-    this.stageIntroTimer = 1.65;
-    sound.playStageStart();
-    if (level.isBossStage) {
-      setTimeout(() => {
-        if (this.phase === 'PLAYING' || this.phase === 'STAGE_INTRO') {
-          sound.playBossWarning();
-        }
-      }, 900);
-    }
-    this.emitHud();
-  }
-
-  private spawnPlayerTank(withShield: boolean): void {
-    const tank: Tank = {
-      id: this.nextEntityId++,
-      faction: 'PLAYER',
-      x: (EAGLE_COL - 2) * TILE_SIZE,
-      y: EAGLE_ROW * TILE_SIZE,
-      width: TILE_SIZE,
-      height: TILE_SIZE,
-      dir: Direction.UP,
-      speed: 62,
-      hp: 1,
-      maxHp: 1,
-      level: this.playerWeaponLevel,
-      maxBullets: this.playerWeaponLevel >= 2 ? 2 : 1,
-      bulletSpeed: this.playerWeaponLevel >= 1 ? 215 : 155,
-      fireCooldown: 0,
-      reloadTime: 0.24,
-      shieldTimer: withShield ? 3.5 : 0,
-      spawnTimer: 0.55,
-      trackFrame: 0,
-      hitFlashTimer: 0,
-      isDropper: false,
-      velX: 0,
-      velY: 0,
-      aiTurnTimer: 0,
-      aiFireTimer: 0,
-      bossMineTimer: 0,
-      stuckCounter: 0,
-      lastX: (EAGLE_COL - 2) * TILE_SIZE,
-      lastY: EAGLE_ROW * TILE_SIZE,
-    };
-    this.tanks.push(tank);
-  }
-
-  private spawnAllyTank(): void {
-    const tank: Tank = {
-      id: this.nextEntityId++,
-      faction: 'ALLY',
-      x: (EAGLE_COL + 2) * TILE_SIZE,
-      y: EAGLE_ROW * TILE_SIZE,
-      width: TILE_SIZE,
-      height: TILE_SIZE,
-      dir: Direction.UP,
-      speed: 58,
-      hp: 2,
-      maxHp: 2,
-      level: 1,
-      maxBullets: 2,
-      bulletSpeed: 195,
-      fireCooldown: 0,
-      reloadTime: 0.35,
-      shieldTimer: 3.0,
-      spawnTimer: 0.6,
-      trackFrame: 0,
-      hitFlashTimer: 0,
-      isDropper: false,
-      velX: 0,
-      velY: 0,
-      aiTurnTimer: 0.4,
-      aiFireTimer: 0.5,
-      bossMineTimer: 0,
-      stuckCounter: 0,
-      lastX: (EAGLE_COL + 2) * TILE_SIZE,
-      lastY: EAGLE_ROW * TILE_SIZE,
-    };
-    this.tanks.push(tank);
-  }
-
-  private spawnNextEnemy(): void {
-    if (this.enemyQueue.length === 0) return;
-
-    const nextType = this.enemyQueue[0];
-    let spawnX = ENEMY_SPAWN_COLS[this.spawnIndex % ENEMY_SPAWN_COLS.length] * TILE_SIZE;
-    let spawnY = 0;
-    let width = TILE_SIZE;
-    let height = TILE_SIZE;
-
-    if (nextType === EnemyType.BOSS) {
-      spawnX = 8 * TILE_SIZE;
-      spawnY = 0;
-      width = TILE_SIZE * 2;
-      height = TILE_SIZE * 2;
-    }
-
-    // Check if spawn area is occupied
-    for (const t of this.tanks) {
-      if (this.rectsOverlap(spawnX + 1, spawnY + 1, width - 2, height - 2, t.x + 1, t.y + 1, t.width - 2, t.height - 2)) {
-        this.spawnIndex = (this.spawnIndex + 1) % ENEMY_SPAWN_COLS.length;
-        return;
-      }
-    }
-
-    this.enemyQueue.shift();
-    this.spawnIndex = (this.spawnIndex + 1) % ENEMY_SPAWN_COLS.length;
-    this.enemiesSpawnedCount += 1;
-
-    // Every 4th non-boss enemy carries a blinking power-up drop
-    const isDropper = nextType !== EnemyType.BOSS && this.enemiesSpawnedCount % 4 === 0;
-
-    let speed = 44;
-    let hp = 1;
-    let bulletSpeed = 145;
-    let reloadTime = 0.85;
-    let maxBullets = 1;
-
-    if (nextType === EnemyType.FAST) {
-      speed = 70;
-      bulletSpeed = 155;
-      reloadTime = 0.7;
-    } else if (nextType === EnemyType.RAPID) {
-      speed = 50;
-      bulletSpeed = 205;
-      reloadTime = 0.45;
-      maxBullets = 2;
-    } else if (nextType === EnemyType.ARMOR) {
-      speed = 42;
-      hp = 4;
-      bulletSpeed = 170;
-      reloadTime = 0.65;
-    } else if (nextType === EnemyType.BOSS) {
-      speed = 36;
-      hp = 24 + Math.floor(this.stage / 5 - 1) * 8;
-      bulletSpeed = 180;
-      reloadTime = 1.05;
-      maxBullets = 6;
-    }
-
-    const enemy: Tank = {
-      id: this.nextEntityId++,
-      faction: 'ENEMY',
-      enemyType: nextType,
-      x: spawnX,
-      y: spawnY,
-      width,
-      height,
-      dir: Direction.DOWN,
-      speed,
-      hp,
-      maxHp: hp,
-      level: nextType === EnemyType.RAPID ? 2 : 0,
-      maxBullets,
-      bulletSpeed,
-      fireCooldown: 0.6,
-      reloadTime,
-      shieldTimer: 0,
-      spawnTimer: 0.85,
-      trackFrame: 0,
-      hitFlashTimer: 0,
-      isDropper,
-      velX: 0,
-      velY: 0,
-      aiTurnTimer: 0.8 + Math.random() * 1.2,
-      aiFireTimer: 0.5 + Math.random() * 0.7,
-      bossMineTimer: 4.5,
-      stuckCounter: 0,
-      lastX: spawnX,
-      lastY: spawnY,
-    };
-
-    this.tanks.push(enemy);
-  }
-
-  private update(dt: number): void {
-    this.animTime += dt;
-
-    if (this.phase === 'TITLE') {
-      // Gentle idle animation on title screen
-      return;
-    }
-
-    if (this.phase === 'STAGE_INTRO') {
-      this.stageIntroTimer -= dt;
-      // Animate spawn twinkles during intro
-      for (const t of this.tanks) {
-        if (t.spawnTimer > 0) t.spawnTimer = Math.max(0, t.spawnTimer - dt * 0.5);
-      }
-      if (this.stageIntroTimer <= 0) {
-        this.phase = 'PLAYING';
-        this.emitHud();
-      }
-      return;
-    }
-
-    if (this.phase === 'PAUSED') {
-      sound.updateEngine(false, false);
-      return;
-    }
-
-    if (this.phase === 'STAGE_CLEAR') {
-      sound.updateEngine(false, false);
-      this.updateEffects(dt);
-      this.stageClearTimer -= dt;
-      if (this.stageClearTimer <= 0) {
-        this.nextStage();
-      }
-      return;
-    }
-
-    if (this.phase === 'GAME_OVER') {
-      sound.updateEngine(false, false);
-      this.updateEffects(dt);
-      return;
-    }
-
-    // Active PLAYING phase
-    if (this.hitstopTimer > 0) {
-      this.hitstopTimer -= dt;
-      this.updateEffects(dt);
-      return;
-    }
-
-    if (this.shakeTimer > 0) {
-      this.shakeTimer = Math.max(0, this.shakeTimer - dt);
-    }
-
-    // Stage countdown timer
-    this.timeLeft = Math.max(0, this.timeLeft - dt);
-    if (this.timeLeft <= 0 && !this.eagleDead) {
-      this.triggerGameOver();
-      return;
-    }
-
-    // Power-up global timers
-    if (this.freezeTimer > 0) {
-      this.freezeTimer = Math.max(0, this.freezeTimer - dt);
-    }
-    if (this.shovelTimer > 0) {
-      const prev = this.shovelTimer;
-      this.shovelTimer = Math.max(0, this.shovelTimer - dt);
-      if (prev > 0 && this.shovelTimer === 0) {
-        this.setEagleFortress(TileType.BRICK);
-      }
-    }
-
-    // Enemy spawning (max 4 active enemies on screen, or 3 + Boss)
-    const activeEnemies = this.tanks.filter((t) => t.faction === 'ENEMY');
-    const maxConcurrent = this.isBossStage ? 3 : 4;
-    if (this.enemyQueue.length > 0 && activeEnemies.length < maxConcurrent) {
-      this.enemySpawnTimer -= dt;
-      if (this.enemySpawnTimer <= 0) {
-        this.spawnNextEnemy();
-        this.enemySpawnTimer = 2.0;
-      }
-    }
-
-    // Respawn Player if dead & lives left
-    const player = this.tanks.find((t) => t.faction === 'PLAYER');
-    if (!player && this.lives > 0) {
-      this.playerRespawnTimer -= dt;
-      if (this.playerRespawnTimer <= 0) {
-        this.spawnPlayerTank(true);
-      }
-    }
-
-    // Respawn Ally AI after cooldown
-    const ally = this.tanks.find((t) => t.faction === 'ALLY');
-    if (!ally && !this.eagleDead) {
-      this.allyRespawnTimer -= dt;
-      if (this.allyRespawnTimer <= 0) {
-        this.spawnAllyTank();
-      }
-    }
-
-    // Update all tanks
-    let playerMoving = false;
-    for (const tank of this.tanks) {
-      if (tank.fireCooldown > 0) tank.fireCooldown = Math.max(0, tank.fireCooldown - dt);
-      if (tank.shieldTimer > 0) tank.shieldTimer = Math.max(0, tank.shieldTimer - dt);
-      if (tank.hitFlashTimer > 0) tank.hitFlashTimer = Math.max(0, tank.hitFlashTimer - dt);
-
-      if (tank.spawnTimer > 0) {
-        tank.spawnTimer = Math.max(0, tank.spawnTimer - dt);
-        continue;
-      }
-
-      if (tank.faction === 'PLAYER') {
-        playerMoving = this.updatePlayerTank(tank, dt);
-      } else if (tank.faction === 'ALLY') {
-        this.updateAllyAI(tank, dt);
-      } else {
-        if (this.freezeTimer <= 0) {
-          this.updateEnemyAI(tank, dt);
-        }
-      }
-    }
-
-    sound.updateEngine(!!player, playerMoving);
-
-    // Clear edge-triggered input flags after player update
-    this.input.fireJustPressed = false;
-    this.input.overdriveJustPressed = false;
-
-    // Update bullets
-    this.updateBullets(dt);
-
-    // Update mines
-    this.updateMines(dt);
-
-    // Update powerups
-    this.updatePowerUps(dt);
-
-    // Update particles/explosions/lasers
-    this.updateEffects(dt);
-
-    // Check Stage Clear condition
-    if (
-      this.enemyQueue.length === 0 &&
-      this.tanks.filter((t) => t.faction === 'ENEMY').length === 0 &&
-      !this.eagleDead
-    ) {
-      this.phase = 'STAGE_CLEAR';
-      this.stageClearTimer = 2.6;
-      sound.playStageClear();
-      this.emitHud();
-      return;
-    }
-
-    // Throttled HUD update (~12Hz) so React stays lightweight
-    this.hudSyncTimer += dt;
-    if (this.hudSyncTimer >= 0.08) {
-      this.hudSyncTimer = 0;
-      this.emitHud();
-    }
-  }
-
-  private updatePlayerTank(tank: Tank, dt: number): boolean {
-    let desiredDir: Direction | null = null;
-    if (this.input.up) desiredDir = Direction.UP;
-    else if (this.input.down) desiredDir = Direction.DOWN;
-    else if (this.input.left) desiredDir = Direction.LEFT;
-    else if (this.input.right) desiredDir = Direction.RIGHT;
-
-    let moving = false;
-    if (desiredDir !== null) {
-      tank.dir = desiredDir;
-      moving = true;
-      this.moveTank(tank, desiredDir, tank.speed * dt);
-      if (this.isOnIce(tank)) {
-        tank.velX = DIR_DX[desiredDir] * tank.speed * 0.72;
-        tank.velY = DIR_DY[desiredDir] * tank.speed * 0.72;
-      } else {
-        tank.velX = 0;
-        tank.velY = 0;
-      }
-    } else if (this.isOnIce(tank) && (Math.abs(tank.velX) > 2 || Math.abs(tank.velY) > 2)) {
-      // Slippery ice glide
-      const glideDir =
-        Math.abs(tank.velX) > Math.abs(tank.velY)
-          ? tank.velX > 0
-            ? Direction.RIGHT
-            : Direction.LEFT
-          : tank.velY > 0
-          ? Direction.DOWN
-          : Direction.UP;
-      this.moveTank(tank, glideDir, Math.hypot(tank.velX, tank.velY) * dt);
-      tank.velX *= Math.pow(0.08, dt);
-      tank.velY *= Math.pow(0.08, dt);
+  public setMapMode(mode: MapMode): void {
+    if (this.mapMode === mode) return;
+    this.mapMode = mode;
+    this.player.passThroughBombIds.clear();
+    if (this.status === 'TITLE') {
+      this.setupStage(1, true, false);
     } else {
-      tank.velX = 0;
-      tank.velY = 0;
+      this.setupStage(this.stage, false, this.isBonusStage);
     }
-
-    if (this.input.fireJustPressed || this.input.fireHeld) {
-      this.tryFire(tank);
-    }
-
-    if (this.input.overdriveJustPressed && this.overdrive >= 100) {
-      this.activateOverdrive(tank);
-    }
-
-    return moving;
+    this.snapCamera();
+    this.pushHud(true);
   }
 
-  private activateOverdrive(tank: Tank): void {
-    this.overdrive = 0;
-    sound.playOverdriveLaser();
-    this.hitstopTimer = 0.065;
-    this.triggerShake(0.28, 3.5);
-
-    const cx = tank.x + tank.width / 2;
-    const cy = tank.y + tank.height / 2;
-    this.lasers.push({
-      x: cx,
-      y: cy,
-      dir: tank.dir,
-      timer: 0.42,
-      maxTimer: 0.42,
-    });
-
-    // Calculate laser corridor rect (14px wide from muzzle to map edge)
-    let rx = cx - 7;
-    let ry = cy - 7;
-    let rw = 14;
-    let rh = 14;
-
-    if (tank.dir === Direction.UP) {
-      ry = 0;
-      rh = cy;
-    } else if (tank.dir === Direction.DOWN) {
-      ry = cy;
-      rh = CANVAS_HEIGHT - cy;
-    } else if (tank.dir === Direction.LEFT) {
-      rx = 0;
-      rw = cx;
-    } else {
-      rx = cx;
-      rw = CANVAS_WIDTH - cx;
-    }
-
-    // Destroy all Bricks, Steel, Barrels in beam path (never destroy Eagle!)
-    const c0 = Math.max(0, Math.floor(rx / TILE_SIZE));
-    const c1 = Math.min(GRID_COLS - 1, Math.floor((rx + rw) / TILE_SIZE));
-    const r0 = Math.max(0, Math.floor(ry / TILE_SIZE));
-    const r1 = Math.min(GRID_ROWS - 1, Math.floor((ry + rh) / TILE_SIZE));
-
-    for (let r = r0; r <= r1; r++) {
-      for (let c = c0; c <= c1; c++) {
-        const t = this.tiles[r][c];
-        if (t === TileType.BRICK || t === TileType.STEEL) {
-          this.tiles[r][c] = TileType.EMPTY;
-          this.subMask[r][c] = 0;
-          this.spawnDebris(c * TILE_SIZE + HALF_TILE, r * TILE_SIZE + HALF_TILE, t === TileType.STEEL ? '#cbd5e1' : '#ea580c', 6);
-        } else if (t === TileType.BARREL) {
-          this.detonateBarrel(c, r);
-        }
-      }
-    }
-
-    // Clear mines in beam path
-    this.mines = this.mines.filter((m) => !this.rectsOverlap(m.x - 4, m.y - 4, 8, 8, rx, ry, rw, rh));
-
-    // Damage/Vaporize every enemy tank in laser path
-    const enemies = this.tanks.filter((t) => t.faction === 'ENEMY' && t.spawnTimer <= 0);
-    for (const enemy of enemies) {
-      if (this.rectsOverlap(enemy.x, enemy.y, enemy.width, enemy.height, rx, ry, rw, rh)) {
-        this.damageTank(enemy, enemy.enemyType === EnemyType.BOSS ? 7 : 99, 'PLAYER');
-      }
-    }
-
-    this.floatingTexts.push({
-      x: cx,
-      y: Math.max(12, cy - 10),
-      text: 'XUYÊN PHÁ!',
-      color: '#38bdf8',
-      timer: 1.0,
-    });
-    this.emitHud();
+  public getDifficulty(): DifficultyLevel {
+    return this.difficulty;
   }
 
-  private updateAllyAI(ally: Tank, dt: number): void {
-    const cx = ally.x + ally.width / 2;
-    const cy = ally.y + ally.height / 2;
-    const eagleX = EAGLE_COL * TILE_SIZE + HALF_TILE;
-    const eagleY = EAGLE_ROW * TILE_SIZE + HALF_TILE;
+  public setDifficulty(level: DifficultyLevel): void {
+    if (this.difficulty === level) return;
+    const prevPreset = DIFFICULTY_CONFIG[this.difficulty];
+    const nextPreset = DIFFICULTY_CONFIG[level];
+    this.difficulty = level;
 
-    // 1. Evasion: check incoming enemy bullets aligned with Ally
-    let dodgeDir: Direction | null = null;
-    for (const b of this.bullets) {
-      if (b.faction !== 'ENEMY') continue;
-      const dist = Math.hypot(b.x - cx, b.y - cy);
-      if (dist > 64) continue;
+    // Rescale active enemies' speed immediately so mid-stage changes take effect right away
+    const ratio = nextPreset.enemySpeedMultiplier / prevPreset.enemySpeedMultiplier;
+    for (const enemy of this.enemies) {
+      enemy.speed = Math.max(24, Math.round(enemy.speed * ratio));
+    }
 
-      const approachingHoriz =
-        (b.dir === Direction.RIGHT && b.x < cx) || (b.dir === Direction.LEFT && b.x > cx);
-      const approachingVert =
-        (b.dir === Direction.DOWN && b.y < cy) || (b.dir === Direction.UP && b.y > cy);
-
-      if (approachingHoriz && Math.abs(b.y - cy) < 11) {
-        dodgeDir = cy > eagleY - 32 ? Direction.UP : Math.random() < 0.5 ? Direction.UP : Direction.DOWN;
-        break;
-      }
-      if (approachingVert && Math.abs(b.x - cx) < 11) {
-        dodgeDir = cx < eagleX ? Direction.LEFT : Direction.RIGHT;
-        break;
+    // Adjust remaining stage timer proportionally if not in bonus or Pontan overtime
+    if (!this.isBonusStage) {
+      if (this.status === 'TITLE' || this.status === 'STAGE_INTRO') {
+        this.timeLeft = nextPreset.stageTimeSeconds;
+      } else if (!this.pontanActive && this.timeLeft > 0) {
+        const timeRatio =
+          nextPreset.stageTimeSeconds / prevPreset.stageTimeSeconds;
+        this.timeLeft = Math.min(
+          nextPreset.stageTimeSeconds,
+          Math.max(1, Math.round(this.timeLeft * timeRatio))
+        );
       }
     }
 
-    if (dodgeDir !== null) {
-      ally.dir = dodgeDir;
-      this.moveTank(ally, dodgeDir, ally.speed * dt);
-      return;
-    }
-
-    // 2. Check urgent base threat
-    const enemies = this.tanks.filter((t) => t.faction === 'ENEMY' && t.spawnTimer <= 0);
-    let urgentThreat: Tank | null = null;
-    let bestThreatDist = Infinity;
-
-    for (const e of enemies) {
-      const ex = e.x + e.width / 2;
-      const ey = e.y + e.height / 2;
-      const distToEagle = Math.hypot(ex - eagleX, ey - eagleY);
-      if (distToEagle < 105 || ey > 8.5 * TILE_SIZE) {
-        if (distToEagle < bestThreatDist) {
-          bestThreatDist = distToEagle;
-          urgentThreat = e;
-        }
-      }
-    }
-
-    // 3. Pick target point (Urgent threat -> Powerup -> Mode target)
-    let targetX = eagleX;
-    let targetY = (EAGLE_ROW - 2) * TILE_SIZE + HALF_TILE;
-    let targetTank: Tank | null = urgentThreat;
-
-    if (!targetTank && this.powerUps.length > 0 && this.allyTactic === 'ATTACK') {
-      // Go collect nearest powerup
-      let bestP = this.powerUps[0];
-      let bestPDist = Math.hypot(bestP.x + 8 - cx, bestP.y + 8 - cy);
-      for (const p of this.powerUps) {
-        const d = Math.hypot(p.x + 8 - cx, p.y + 8 - cy);
-        if (d < bestPDist) {
-          bestPDist = d;
-          bestP = p;
-        }
-      }
-      targetX = bestP.x + HALF_TILE;
-      targetY = bestP.y + HALF_TILE;
-    } else {
-      if (!targetTank && enemies.length > 0) {
-        if (this.allyTactic === 'ATTACK') {
-          let bestDist = Infinity;
-          for (const e of enemies) {
-            const d = Math.hypot(e.x + e.width / 2 - cx, e.y + e.height / 2 - cy);
-            if (d < bestDist) {
-              bestDist = d;
-              targetTank = e;
-            }
-          }
-        } else {
-          // DEFEND mode: pick enemy closest to Eagle
-          let bestDist = Infinity;
-          for (const e of enemies) {
-            const d = Math.hypot(e.x + e.width / 2 - eagleX, e.y + e.height / 2 - eagleY);
-            if (d < bestDist) {
-              bestDist = d;
-              targetTank = e;
-            }
-          }
-        }
-      }
-
-      if (this.allyTactic === 'DEFEND' && !urgentThreat) {
-        // Patrol near Eagle upper perimeter
-        const patrolOffset = Math.sin(this.animTime * 0.9) * 44;
-        targetX = eagleX + patrolOffset;
-        targetY = (EAGLE_ROW - 2.2) * TILE_SIZE;
-      } else if (targetTank) {
-        targetX = targetTank.x + targetTank.width / 2;
-        targetY = targetTank.y + targetTank.height / 2;
-      }
-    }
-
-    // 4. Fire check: if aligned with ANY enemy (or barrel near enemy) and NOT aiming at Eagle!
-    let shouldFire = false;
-    for (const e of enemies) {
-      const ex = e.x + e.width / 2;
-      const ey = e.y + e.height / 2;
-      const tol = e.width * 0.55;
-      if (Math.abs(ex - cx) <= tol) {
-        const fireDir = ey < cy ? Direction.UP : Direction.DOWN;
-        if (!this.wouldHitEagle(cx, cy, fireDir)) {
-          ally.dir = fireDir;
-          shouldFire = true;
-          break;
-        }
-      } else if (Math.abs(ey - cy) <= tol) {
-        const fireDir = ex < cx ? Direction.LEFT : Direction.RIGHT;
-        if (!this.wouldHitEagle(cx, cy, fireDir)) {
-          ally.dir = fireDir;
-          shouldFire = true;
-          break;
-        }
-      }
-    }
-
-    if (shouldFire) {
-      this.tryFire(ally);
-    }
-
-    // 5. Movement steering
-    ally.aiTurnTimer -= dt;
-    const movedDist = Math.hypot(ally.x - ally.lastX, ally.y - ally.lastY);
-    if (movedDist < 0.15) {
-      ally.stuckCounter += dt;
-    } else {
-      ally.stuckCounter = 0;
-    }
-    ally.lastX = ally.x;
-    ally.lastY = ally.y;
-
-    if (ally.stuckCounter > 0.35) {
-      // Blocked: shoot brick ahead if safe, else pick random open direction
-      if (!this.wouldHitEagle(cx, cy, ally.dir) && this.isFacingBrick(ally)) {
-        this.tryFire(ally);
-      } else {
-        ally.dir = this.pickBestOpenDirection(ally, targetX, targetY);
-      }
-      ally.stuckCounter = 0;
-      ally.aiTurnTimer = 0.45;
-    } else if (ally.aiTurnTimer <= 0 && !shouldFire) {
-      ally.dir = this.pickBestOpenDirection(ally, targetX, targetY);
-      ally.aiTurnTimer = 0.35 + Math.random() * 0.35;
-    }
-
-    this.moveTank(ally, ally.dir, ally.speed * dt);
+    this.pushHud(true);
   }
 
-  private updateEnemyAI(enemy: Tank, dt: number): void {
-    const eagleX = EAGLE_COL * TILE_SIZE + HALF_TILE;
-    const eagleY = EAGLE_ROW * TILE_SIZE + HALF_TILE;
-    const cx = enemy.x + enemy.width / 2;
-    const cy = enemy.y + enemy.height / 2;
-
-    enemy.aiTurnTimer -= dt;
-    enemy.aiFireTimer -= dt;
-
-    // Boss special: drop landmine periodically
-    if (enemy.enemyType === EnemyType.BOSS) {
-      enemy.bossMineTimer -= dt;
-      if (enemy.bossMineTimer <= 0 && this.mines.length < 6) {
-        enemy.bossMineTimer = 5.5;
-        this.mines.push({
-          id: this.nextEntityId++,
-          x: cx,
-          y: cy,
-          armTimer: 1.5,
-          faction: 'ENEMY',
-          blinkTimer: 0,
-        });
-        sound.playMineBeep();
-      }
-    }
-
-    // Check stuck
-    const moved = Math.hypot(enemy.x - enemy.lastX, enemy.y - enemy.lastY);
-    if (moved < 0.1) enemy.stuckCounter += dt;
-    else enemy.stuckCounter = 0;
-    enemy.lastX = enemy.x;
-    enemy.lastY = enemy.y;
-
-    if (enemy.stuckCounter > 0.4 || enemy.aiTurnTimer <= 0) {
-      // Bias downward toward Eagle & Player
-      const r = Math.random();
-      if (r < 0.48) {
-        enemy.dir = cy < eagleY ? Direction.DOWN : cx < eagleX ? Direction.RIGHT : Direction.LEFT;
-      } else if (r < 0.78) {
-        enemy.dir = cx < eagleX ? Direction.RIGHT : Direction.LEFT;
-      } else {
-        enemy.dir = Math.floor(Math.random() * 4) as Direction;
-      }
-      enemy.stuckCounter = 0;
-      enemy.aiTurnTimer = 0.7 + Math.random() * 1.4;
-    }
-
-    this.moveTank(enemy, enemy.dir, enemy.speed * dt);
-
-    // Boss crushes brick tiles on contact
-    if (enemy.enemyType === EnemyType.BOSS) {
-      this.crushBricksUnderTank(enemy);
-    }
-
-    if (enemy.aiFireTimer <= 0) {
-      this.tryFire(enemy);
-      enemy.aiFireTimer = enemy.reloadTime + Math.random() * 0.65;
-    }
-  }
-
-  private crushBricksUnderTank(tank: Tank): void {
-    const c0 = Math.max(0, Math.floor(tank.x / TILE_SIZE));
-    const c1 = Math.min(GRID_COLS - 1, Math.floor((tank.x + tank.width - 1) / TILE_SIZE));
-    const r0 = Math.max(0, Math.floor(tank.y / TILE_SIZE));
-    const r1 = Math.min(GRID_ROWS - 1, Math.floor((tank.y + tank.height - 1) / TILE_SIZE));
-
-    for (let r = r0; r <= r1; r++) {
-      for (let c = c0; c <= c1; c++) {
-        if (this.tiles[r][c] === TileType.BRICK) {
-          this.tiles[r][c] = TileType.EMPTY;
-          this.subMask[r][c] = 0;
-          this.spawnDebris(c * TILE_SIZE + HALF_TILE, r * TILE_SIZE + HALF_TILE, '#ea580c', 4);
-        }
-      }
-    }
-  }
-
-  private wouldHitEagle(x: number, y: number, dir: Direction): boolean {
-    const ex = EAGLE_COL * TILE_SIZE + HALF_TILE;
-    const ey = EAGLE_ROW * TILE_SIZE + HALF_TILE;
-    if (dir === Direction.DOWN && Math.abs(x - ex) < 16 && y < ey) return true;
-    if (dir === Direction.LEFT && Math.abs(y - ey) < 16 && x > ex) return true;
-    if (dir === Direction.RIGHT && Math.abs(y - ey) < 16 && x < ex) return true;
-    return false;
-  }
-
-  private isFacingBrick(tank: Tank): boolean {
-    const tx = tank.x + tank.width / 2 + DIR_DX[tank.dir] * 12;
-    const ty = tank.y + tank.height / 2 + DIR_DY[tank.dir] * 12;
-    const c = Math.floor(tx / TILE_SIZE);
-    const r = Math.floor(ty / TILE_SIZE);
-    if (c < 0 || c >= GRID_COLS || r < 0 || r >= GRID_ROWS) return false;
-    return this.tiles[r][c] === TileType.BRICK;
-  }
-
-  private pickBestOpenDirection(tank: Tank, targetX: number, targetY: number): Direction {
-    const cx = tank.x + tank.width / 2;
-    const cy = tank.y + tank.height / 2;
-    const dx = targetX - cx;
-    const dy = targetY - cy;
-
-    const candidates: Direction[] = [];
-    if (Math.abs(dx) > Math.abs(dy)) {
-      candidates.push(dx > 0 ? Direction.RIGHT : Direction.LEFT);
-      candidates.push(dy > 0 ? Direction.DOWN : Direction.UP);
-      candidates.push(dy > 0 ? Direction.UP : Direction.DOWN);
-      candidates.push(dx > 0 ? Direction.LEFT : Direction.RIGHT);
-    } else {
-      candidates.push(dy > 0 ? Direction.DOWN : Direction.UP);
-      candidates.push(dx > 0 ? Direction.RIGHT : Direction.LEFT);
-      candidates.push(dx > 0 ? Direction.LEFT : Direction.RIGHT);
-      candidates.push(dy > 0 ? Direction.UP : Direction.DOWN);
-    }
-
-    for (const d of candidates) {
-      const nx = tank.x + DIR_DX[d] * 3;
-      const ny = tank.y + DIR_DY[d] * 3;
-      if (!this.collidesTank(tank, nx, ny)) {
-        return d;
-      }
-    }
-    return candidates[0];
-  }
-
-  private moveTank(tank: Tank, dir: Direction, dist: number): void {
-    const dx = DIR_DX[dir] * dist;
-    const dy = DIR_DY[dir] * dist;
-    const nx = tank.x + dx;
-    const ny = tank.y + dy;
-
-    if (!this.collidesTank(tank, nx, ny)) {
-      tank.x = nx;
-      tank.y = ny;
-      tank.trackFrame += dist * 0.25;
-      return;
-    }
-
-    // Corner Sliding (Auto-Alignment) on near-edge wall clip
-    const slideDist = Math.min(dist, 1.4);
-    const tolerance = 6;
-
-    if (dir === Direction.UP || dir === Direction.DOWN) {
-      // Snap toward nearest 8px/16px column lane if unblocked
-      const mod = tank.x % HALF_TILE;
-      const leftSnap = tank.x - mod;
-      const rightSnap = leftSnap + HALF_TILE;
-
-      if (mod > 0 && mod <= tolerance && !this.collidesTank(tank, leftSnap, ny)) {
-        tank.x = Math.max(leftSnap, tank.x - slideDist);
-        tank.trackFrame += slideDist * 0.25;
-      } else if (HALF_TILE - mod <= tolerance && !this.collidesTank(tank, rightSnap, ny)) {
-        tank.x = Math.min(rightSnap, tank.x + slideDist);
-        tank.trackFrame += slideDist * 0.25;
-      }
-    } else {
-      const mod = tank.y % HALF_TILE;
-      const upSnap = tank.y - mod;
-      const downSnap = upSnap + HALF_TILE;
-
-      if (mod > 0 && mod <= tolerance && !this.collidesTank(tank, nx, upSnap)) {
-        tank.y = Math.max(upSnap, tank.y - slideDist);
-        tank.trackFrame += slideDist * 0.25;
-      } else if (HALF_TILE - mod <= tolerance && !this.collidesTank(tank, nx, downSnap)) {
-        tank.y = Math.min(downSnap, tank.y + slideDist);
-        tank.trackFrame += slideDist * 0.25;
-      }
-    }
-  }
-
-  private collidesTank(tank: Tank, x: number, y: number): boolean {
-    const inset = tank.enemyType === EnemyType.BOSS ? 2 : 1;
-    const rx = x + inset;
-    const ry = y + inset;
-    const rw = tank.width - inset * 2;
-    const rh = tank.height - inset * 2;
-
-    if (rx < 0 || ry < 0 || rx + rw > CANVAS_WIDTH || ry + rh > CANVAS_HEIGHT) {
-      return true;
-    }
-
-    // Tile collision (check sub-quadrants for Brick & Steel)
-    const c0 = Math.floor(rx / TILE_SIZE);
-    const c1 = Math.floor((rx + rw - 0.01) / TILE_SIZE);
-    const r0 = Math.floor(ry / TILE_SIZE);
-    const r1 = Math.floor((ry + rh - 0.01) / TILE_SIZE);
-
-    for (let r = r0; r <= r1; r++) {
-      for (let c = c0; c <= c1; c++) {
-        const t = this.tiles[r][c];
-        if (t === TileType.EMPTY || t === TileType.BUSH || t === TileType.ICE) continue;
-
-        if (t === TileType.BRICK) {
-          // Boss crushes brick instead of stopping!
-          if (tank.enemyType === EnemyType.BOSS) continue;
-          if (this.subMaskOverlaps(c, r, rx, ry, rw, rh)) return true;
-        } else if (t === TileType.STEEL) {
-          if (this.subMaskOverlaps(c, r, rx, ry, rw, rh)) return true;
-        } else if (
-          t === TileType.WATER ||
-          t === TileType.BARREL ||
-          t === TileType.EAGLE ||
-          t === TileType.EAGLE_DEAD
-        ) {
-          return true;
-        }
-      }
-    }
-
-    // Other tanks collision
-    for (const other of this.tanks) {
-      if (other.id === tank.id) continue;
-      if (other.spawnTimer > 0) continue;
-      const oInset = other.enemyType === EnemyType.BOSS ? 2 : 1;
-      if (
-        this.rectsOverlap(
-          rx,
-          ry,
-          rw,
-          rh,
-          other.x + oInset,
-          other.y + oInset,
-          other.width - oInset * 2,
-          other.height - oInset * 2
-        )
-      ) {
-        return true;
-      }
-    }
-
-    return false;
-  }
-
-  private subMaskOverlaps(col: number, row: number, rx: number, ry: number, rw: number, rh: number): boolean {
-    const mask = this.subMask[row][col];
-    if (mask === 0) return false;
-    const tx = col * TILE_SIZE;
-    const ty = row * TILE_SIZE;
-    if ((mask & 1) && this.rectsOverlap(rx, ry, rw, rh, tx, ty, HALF_TILE, HALF_TILE)) return true;
-    if ((mask & 2) && this.rectsOverlap(rx, ry, rw, rh, tx + HALF_TILE, ty, HALF_TILE, HALF_TILE)) return true;
-    if ((mask & 4) && this.rectsOverlap(rx, ry, rw, rh, tx, ty + HALF_TILE, HALF_TILE, HALF_TILE)) return true;
-    if ((mask & 8) && this.rectsOverlap(rx, ry, rw, rh, tx + HALF_TILE, ty + HALF_TILE, HALF_TILE, HALF_TILE)) return true;
-    return false;
-  }
-
-  private tryFire(tank: Tank): void {
-    if (tank.fireCooldown > 0) return;
-    const activeOwned = this.bullets.filter((b) => b.ownerId === tank.id).length;
-    if (activeOwned >= tank.maxBullets) return;
-
-    tank.fireCooldown = tank.reloadTime;
-    const cx = tank.x + tank.width / 2;
-    const cy = tank.y + tank.height / 2;
-    const muzzleDist = tank.width / 2 + 1;
-
-    if (tank.enemyType === EnemyType.BOSS) {
-      // Triple spread shot from Mega Boss
-      const perpX = DIR_DY[tank.dir];
-      const perpY = DIR_DX[tank.dir];
-      for (const offset of [-8, 0, 8]) {
-        this.bullets.push({
-          id: this.nextEntityId++,
-          ownerId: tank.id,
-          faction: tank.faction,
-          x: cx + DIR_DX[tank.dir] * muzzleDist + perpX * offset,
-          y: cy + DIR_DY[tank.dir] * muzzleDist + perpY * offset,
-          dir: tank.dir,
-          speed: tank.bulletSpeed,
-          power: 1,
-          damage: 1,
-        });
-      }
-      sound.playShoot(true);
-      return;
-    }
-
-    this.bullets.push({
-      id: this.nextEntityId++,
-      ownerId: tank.id,
-      faction: tank.faction,
-      x: cx + DIR_DX[tank.dir] * muzzleDist,
-      y: cy + DIR_DY[tank.dir] * muzzleDist,
-      dir: tank.dir,
-      speed: tank.bulletSpeed,
-      power: tank.level >= 3 ? 2 : 1,
-      damage: 1,
-    });
-
-    if (tank.faction === 'PLAYER') {
-      sound.playShoot(tank.level >= 1);
-    }
-  }
-
-  private updateBullets(dt: number): void {
-    const toRemove = new Set<number>();
-
-    for (const b of this.bullets) {
-      if (toRemove.has(b.id)) continue;
-      b.x += DIR_DX[b.dir] * b.speed * dt;
-      b.y += DIR_DY[b.dir] * b.speed * dt;
-
-      // Map bounds
-      if (b.x < 0 || b.y < 0 || b.x > CANVAS_WIDTH || b.y > CANVAS_HEIGHT) {
-        toRemove.add(b.id);
-        this.spawnDebris(b.x, b.y, '#cbd5e1', 3);
-        continue;
-      }
-
-      // Bullet vs Bullet
-      let hitOtherBullet = false;
-      for (const ob of this.bullets) {
-        if (ob.id === b.id || toRemove.has(ob.id)) continue;
-        if ((b.faction === 'ENEMY') === (ob.faction === 'ENEMY')) continue;
-        if (Math.abs(b.x - ob.x) < 4 && Math.abs(b.y - ob.y) < 4) {
-          toRemove.add(b.id);
-          toRemove.add(ob.id);
-          this.spawnDebris(b.x, b.y, '#fde047', 4);
-          hitOtherBullet = true;
-          break;
-        }
-      }
-      if (hitOtherBullet) continue;
-
-      // Bullet vs Tiles (wide impact strip perpendicular to travel for crisp 16px corridor clearing)
-      const hitW = b.dir === Direction.UP || b.dir === Direction.DOWN ? 10 : 4;
-      const hitH = b.dir === Direction.LEFT || b.dir === Direction.RIGHT ? 10 : 4;
-      const bx = b.x - hitW / 2;
-      const by = b.y - hitH / 2;
-
-      const c0 = Math.max(0, Math.floor(bx / TILE_SIZE));
-      const c1 = Math.min(GRID_COLS - 1, Math.floor((bx + hitW) / TILE_SIZE));
-      const r0 = Math.max(0, Math.floor(by / TILE_SIZE));
-      const r1 = Math.min(GRID_ROWS - 1, Math.floor((by + hitH) / TILE_SIZE));
-
-      let tileHit = false;
-      let hitSteelOnly = false;
-
-      for (let r = r0; r <= r1; r++) {
-        for (let c = c0; c <= c1; c++) {
-          const t = this.tiles[r][c];
-          if (t === TileType.EAGLE) {
-            // Ally AI bullets never damage Eagle
-            if (b.faction === 'ALLY') {
-              toRemove.add(b.id);
-              tileHit = true;
-              break;
-            }
-            this.tiles[r][c] = TileType.EAGLE_DEAD;
-            this.eagleDead = true;
-            toRemove.add(b.id);
-            this.explosions.push({
-              x: c * TILE_SIZE + HALF_TILE,
-              y: r * TILE_SIZE + HALF_TILE,
-              radius: 22,
-              timer: 0.6,
-              maxTimer: 0.6,
-              big: true,
-            });
-            this.triggerGameOver();
-            tileHit = true;
-            break;
-          } else if (t === TileType.BARREL) {
-            toRemove.add(b.id);
-            this.detonateBarrel(c, r);
-            tileHit = true;
-            break;
-          } else if (t === TileType.BRICK || t === TileType.STEEL) {
-            const mask = this.subMask[r][c];
-            if (mask === 0) continue;
-            const tx = c * TILE_SIZE;
-            const ty = r * TILE_SIZE;
-            const quads: Array<[number, number, number]> = [
-              [1, tx, ty],
-              [2, tx + HALF_TILE, ty],
-              [4, tx, ty + HALF_TILE],
-              [8, tx + HALF_TILE, ty + HALF_TILE],
-            ];
-            let touchedSub = false;
-            for (const [bit, qx, qy] of quads) {
-              if ((mask & bit) && this.rectsOverlap(bx, by, hitW, hitH, qx, qy, HALF_TILE, HALF_TILE)) {
-                touchedSub = true;
-                if (t === TileType.BRICK || b.power >= 2) {
-                  this.subMask[r][c] &= ~bit;
-                  this.spawnDebris(qx + 4, qy + 4, t === TileType.STEEL ? '#cbd5e1' : '#ea580c', 3);
-                } else {
-                  hitSteelOnly = true;
-                }
-              }
-            }
-            if (touchedSub) {
-              if (this.subMask[r][c] === 0) {
-                this.tiles[r][c] = TileType.EMPTY;
-              }
-              tileHit = true;
-            }
-          }
-        }
-      }
-
-      if (tileHit) {
-        toRemove.add(b.id);
-        if (hitSteelOnly && b.faction === 'PLAYER') {
-          sound.playSteelClink();
-        } else if (!hitSteelOnly && b.faction === 'PLAYER') {
-          sound.playBrickHit();
-        }
-        continue;
-      }
-
-      // Bullet vs Tanks
-      for (const tank of this.tanks) {
-        if (tank.spawnTimer > 0) continue;
-        if (b.faction === tank.faction) continue;
-        // Disable friendly fire between Player and Ally AI
-        if (
-          (b.faction === 'PLAYER' && tank.faction === 'ALLY') ||
-          (b.faction === 'ALLY' && tank.faction === 'PLAYER')
-        ) {
-          continue;
-        }
-
-        if (this.rectsOverlap(b.x - 2, b.y - 2, 4, 4, tank.x + 1, tank.y + 1, tank.width - 2, tank.height - 2)) {
-          toRemove.add(b.id);
-          this.damageTank(tank, b.damage, b.faction);
-          break;
-        }
-      }
-    }
-
-    if (toRemove.size > 0) {
-      this.bullets = this.bullets.filter((b) => !toRemove.has(b.id));
-    }
-  }
-
-  private detonateBarrel(col: number, row: number): void {
-    if (this.tiles[row]?.[col] !== TileType.BARREL) return;
-    this.tiles[row][col] = TileType.EMPTY;
-    this.subMask[row][col] = 0;
-
-    const cx = col * TILE_SIZE + HALF_TILE;
-    const cy = row * TILE_SIZE + HALF_TILE;
-
-    sound.playExplosion(true);
-    this.triggerShake(0.22, 3);
-    this.explosions.push({
-      x: cx,
-      y: cy,
-      radius: 26,
-      timer: 0.45,
-      maxTimer: 0.45,
-      big: true,
-    });
-    this.spawnDebris(cx, cy, '#f97316', 14);
-    this.floatingTexts.push({
-      x: cx,
-      y: cy - 6,
-      text: 'BÙM!',
-      color: '#fde047',
-      timer: 0.7,
-    });
-
-    // Blast radius ~42px: destroy bricks, chain adjacent barrels, damage enemy tanks
-    const blastRadius = 42;
-    for (let r = Math.max(0, row - 2); r <= Math.min(GRID_ROWS - 1, row + 2); r++) {
-      for (let c = Math.max(0, col - 2); c <= Math.min(GRID_COLS - 1, col + 2); c++) {
-        const tx = c * TILE_SIZE + HALF_TILE;
-        const ty = r * TILE_SIZE + HALF_TILE;
-        if (Math.hypot(tx - cx, ty - cy) <= blastRadius) {
-          if (this.tiles[r][c] === TileType.BRICK) {
-            this.tiles[r][c] = TileType.EMPTY;
-            this.subMask[r][c] = 0;
-          } else if (this.tiles[r][c] === TileType.BARREL) {
-            this.detonateBarrel(c, r);
-          }
-        }
-      }
-    }
-
-    const targets = [...this.tanks];
-    for (const t of targets) {
-      if (t.faction === 'ENEMY' && t.spawnTimer <= 0) {
-        const tx = t.x + t.width / 2;
-        const ty = t.y + t.height / 2;
-        if (Math.hypot(tx - cx, ty - cy) <= blastRadius) {
-          this.damageTank(t, 4, 'PLAYER');
-        }
-      }
-    }
-  }
-
-  private updateMines(dt: number): void {
-    const remaining: Mine[] = [];
-    for (const m of this.mines) {
-      m.blinkTimer += dt;
-      if (m.armTimer > 0) {
-        m.armTimer = Math.max(0, m.armTimer - dt);
-        remaining.push(m);
-        continue;
-      }
-
-      let detonated = false;
-      for (const tank of this.tanks) {
-        if (tank.spawnTimer > 0) continue;
-        if (tank.faction === m.faction) continue;
-        if (this.rectsOverlap(m.x - 4, m.y - 4, 8, 8, tank.x + 1, tank.y + 1, tank.width - 2, tank.height - 2)) {
-          detonated = true;
-          sound.playExplosion(false);
-          this.explosions.push({
-            x: m.x,
-            y: m.y,
-            radius: 16,
-            timer: 0.35,
-            maxTimer: 0.35,
-            big: false,
-          });
-          this.damageTank(tank, 2, m.faction);
-          break;
-        }
-      }
-
-      if (!detonated) {
-        remaining.push(m);
-      }
-    }
-    this.mines = remaining;
-  }
-
-  private damageTank(tank: Tank, dmg: number, attackerFaction: TankFaction): void {
-    if (tank.shieldTimer > 0) {
-      sound.playSteelClink();
-      return;
-    }
-
-    // Power-up carrier enemy drops an item on first hit or death!
-    if (tank.faction === 'ENEMY' && tank.isDropper) {
-      tank.isDropper = false;
-      this.spawnRandomPowerUp();
-    }
-
-    tank.hp -= dmg;
-    tank.hitFlashTimer = 0.08;
-
-    if (tank.hp > 0) {
-      sound.playSteelClink();
-      return;
-    }
-
-    // Destroyed!
-    this.tanks = this.tanks.filter((t) => t.id !== tank.id);
-    const cx = tank.x + tank.width / 2;
-    const cy = tank.y + tank.height / 2;
-    const isBoss = tank.enemyType === EnemyType.BOSS;
-
-    sound.playExplosion(isBoss || tank.faction === 'PLAYER');
-    this.explosions.push({
-      x: cx,
-      y: cy,
-      radius: isBoss ? 30 : 16,
-      timer: isBoss ? 0.65 : 0.38,
-      maxTimer: isBoss ? 0.65 : 0.38,
-      big: isBoss,
-    });
-    this.spawnDebris(cx, cy, tank.faction === 'ENEMY' ? '#f8fafc' : '#fde047', isBoss ? 22 : 10);
-
-    if (tank.faction === 'ENEMY' && tank.enemyType) {
-      const pts = ENEMY_SCORE[tank.enemyType];
-      this.addScore(pts);
-      this.stageKills[tank.enemyType] += 1;
-      this.floatingTexts.push({
-        x: cx,
-        y: cy,
-        text: `+${pts}`,
-        color: '#fde047',
-        timer: 0.75,
-      });
-
-      if (attackerFaction === 'PLAYER') {
-        this.overdrive = Math.min(100, this.overdrive + (isBoss ? 50 : tank.enemyType === EnemyType.ARMOR ? 24 : 15));
-      } else {
-        this.overdrive = Math.min(100, this.overdrive + 8);
-      }
-
-      if (isBoss) {
-        this.hitstopTimer = 0.07;
-        this.triggerShake(0.35, 4);
-      } else {
-        this.triggerShake(0.1, 1.5);
-      }
-    } else if (tank.faction === 'PLAYER') {
-      this.lives -= 1;
-      this.playerWeaponLevel = Math.max(0, this.playerWeaponLevel - 1);
-      this.triggerShake(0.25, 3);
-      if (this.lives <= 0) {
-        this.triggerGameOver();
-      } else {
-        this.playerRespawnTimer = 1.4;
-      }
-    } else if (tank.faction === 'ALLY') {
-      this.allyRespawnTimer = 7.0;
-      this.floatingTexts.push({
-        x: cx,
-        y: cy,
-        text: 'ĐỒNG ĐỘI HỒI SINH 7s',
-        color: '#4ade80',
-        timer: 1.2,
-      });
-    }
-
-    this.emitHud();
-  }
-
-  private spawnRandomPowerUp(): void {
-    const types = [
-      PowerUpType.STAR,
-      PowerUpType.SHIELD,
-      PowerUpType.CLOCK,
-      PowerUpType.SHOVEL,
-      PowerUpType.GRENADE,
-      PowerUpType.TANK,
-    ];
-    const type = types[Math.floor(Math.random() * types.length)];
-
-    // Find a valid non-water, non-eagle tile
-    let px = Math.floor(Math.random() * (GRID_COLS - 2) + 1) * TILE_SIZE;
-    let py = Math.floor(Math.random() * (GRID_ROWS - 3) + 1) * TILE_SIZE;
-    for (let attempt = 0; attempt < 15; attempt++) {
-      const c = Math.floor(Math.random() * (GRID_COLS - 2) + 1);
-      const r = Math.floor(Math.random() * (GRID_ROWS - 3) + 1);
-      if (this.tiles[r][c] !== TileType.WATER && this.tiles[r][c] !== TileType.EAGLE) {
-        px = c * TILE_SIZE;
-        py = r * TILE_SIZE;
-        break;
-      }
-    }
-
-    this.powerUps.push({
-      id: this.nextEntityId++,
-      type,
-      x: px,
-      y: py,
-      timer: 13.0,
-      blinkTimer: 0,
-    });
-    sound.playPowerUpSpawn();
-  }
-
-  private updatePowerUps(dt: number): void {
-    const remaining: PowerUp[] = [];
-    for (const p of this.powerUps) {
-      p.timer -= dt;
-      if (p.timer <= 0) continue;
-
-      let pickedBy: Tank | null = null;
-      for (const t of this.tanks) {
-        if (t.spawnTimer > 0) continue;
-        if (t.faction === 'PLAYER' || t.faction === 'ALLY') {
-          if (this.rectsOverlap(p.x, p.y, 16, 16, t.x, t.y, t.width, t.height)) {
-            pickedBy = t;
-            break;
-          }
-        }
-      }
-
-      if (pickedBy) {
-        this.applyPowerUp(p, pickedBy);
-      } else {
-        remaining.push(p);
-      }
-    }
-    this.powerUps = remaining;
-  }
-
-  private applyPowerUp(p: PowerUp, collector: Tank): void {
-    sound.playPowerUpPickup();
-    this.addScore(500);
-    const labelMap: Record<PowerUpType, string> = {
-      [PowerUpType.STAR]: 'NÂNG CẤP NÒNG!',
-      [PowerUpType.SHIELD]: 'KHIÊN BẢO VỆ!',
-      [PowerUpType.CLOCK]: 'ĐÓNG BĂNG ĐỊCH!',
-      [PowerUpType.SHOVEL]: 'GIA CỐ THÉP!',
-      [PowerUpType.GRENADE]: 'LỰU ĐẠN NỔ!',
-      [PowerUpType.TANK]: '+1 MẠNG!',
+  private createFreshPlayer(): Player {
+    return {
+      x: 1.5 * TILE_SIZE,
+      y: 1.5 * TILE_SIZE,
+      dir: 'down',
+      moving: false,
+      walkTimer: 0,
+      stepToggle: false,
+      speed: 112,
+      maxBombs: 1,
+      fireRange: 1,
+      hasRemote: false,
+      hasWallPass: false,
+      hasBombPass: false,
+      hasFlamePass: false,
+      hasSpeedBoot: false,
+      hasPierceBomb: false,
+      mysteryTimer: 0,
+      lives: 3,
+      alive: true,
+      deathTimer: 0,
+      invulnTimer: 0,
+      passThroughBombIds: new Set<number>(),
     };
-    this.floatingTexts.push({
-      x: p.x + 8,
-      y: p.y,
-      text: labelMap[p.type],
-      color: '#4ade80',
-      timer: 1.1,
-    });
-
-    const player = this.tanks.find((t) => t.faction === 'PLAYER');
-
-    switch (p.type) {
-      case PowerUpType.STAR:
-        if (collector.faction === 'PLAYER' || !player) {
-          this.playerWeaponLevel = Math.min(3, this.playerWeaponLevel + 1);
-          if (player) {
-            player.level = this.playerWeaponLevel;
-            player.maxBullets = player.level >= 2 ? 2 : 1;
-            player.bulletSpeed = player.level >= 3 ? 225 : 215;
-          }
-        } else {
-          collector.level = Math.min(3, collector.level + 1);
-          collector.maxBullets = 2;
-        }
-        break;
-      case PowerUpType.SHIELD:
-        collector.shieldTimer = 10.0;
-        if (player && collector.id !== player.id) player.shieldTimer = 8.0;
-        break;
-      case PowerUpType.CLOCK:
-        this.freezeTimer = 8.0;
-        break;
-      case PowerUpType.SHOVEL:
-        this.shovelTimer = 14.0;
-        this.setEagleFortress(TileType.STEEL);
-        break;
-      case PowerUpType.GRENADE: {
-        const enemies = this.tanks.filter((t) => t.faction === 'ENEMY' && t.spawnTimer <= 0);
-        for (const e of enemies) {
-          this.damageTank(e, e.enemyType === EnemyType.BOSS ? 5 : 99, 'PLAYER');
-        }
-        this.triggerShake(0.25, 3);
-        break;
-      }
-      case PowerUpType.TANK:
-        this.lives += 1;
-        break;
-    }
-
-    this.emitHud();
   }
 
-  private setEagleFortress(tileType: TileType): void {
-    const coords = [
-      [EAGLE_COL - 1, EAGLE_ROW - 1],
-      [EAGLE_COL, EAGLE_ROW - 1],
-      [EAGLE_COL + 1, EAGLE_ROW - 1],
-      [EAGLE_COL - 1, EAGLE_ROW],
-      [EAGLE_COL + 1, EAGLE_ROW],
-    ];
-    for (const [c, r] of coords) {
-      this.tiles[r][c] = tileType;
-      this.subMask[r][c] = 0b1111;
-    }
+  private cellKey(col: number, row: number): string {
+    return `${col},${row}`;
   }
 
-  private triggerGameOver(): void {
-    if (this.phase === 'GAME_OVER') return;
-    this.phase = 'GAME_OVER';
-    sound.stopEngine();
-    sound.playGameOver();
-    this.emitHud();
-  }
-
-  private addScore(points: number): void {
-    this.score += points;
+  private saveHighScore(): void {
     if (this.score > this.highScore) {
       this.highScore = this.score;
       try {
@@ -1699,156 +226,1985 @@ export class BattleCityEngine {
     }
   }
 
-  private spawnDebris(x: number, y: number, color: string, count: number): void {
-    for (let i = 0; i < count; i++) {
-      const ang = Math.random() * Math.PI * 2;
-      const spd = 25 + Math.random() * 65;
-      this.particles.push({
+  public getStatus(): GameStatus {
+    return this.status;
+  }
+
+  public startNewGame(): void {
+    retroAudio.unlock();
+    this.score = 0;
+    this.stage = 1;
+    this.isBonusStage = false;
+    this.pendingBonusStage = false;
+    this.player = this.createFreshPlayer();
+    this.enterStageIntro(1, false);
+  }
+
+  public nextStage(): void {
+    if (this.pendingBonusStage) {
+      this.pendingBonusStage = false;
+      this.enterStageIntro(this.stage, true);
+    } else {
+      this.stage += 1;
+      this.enterStageIntro(this.stage, false);
+    }
+  }
+
+  public restartCurrentStage(): void {
+    retroAudio.unlock();
+    const snap = this.stageStartSnapshot;
+    const targetStage = snap ? snap.stage : Math.max(1, this.stage);
+    const targetBonus = snap ? snap.isBonusStage : this.isBonusStage;
+    this.stage = targetStage;
+    this.isBonusStage = targetBonus;
+    this.pendingBonusStage = snap ? snap.pendingBonusStage : this.pendingBonusStage;
+    this.score = snap ? snap.score : this.score;
+
+    const fresh = this.createFreshPlayer();
+    if (snap) {
+      fresh.maxBombs = snap.maxBombs;
+      fresh.fireRange = snap.fireRange;
+      fresh.speed = snap.speed;
+      fresh.hasRemote = snap.hasRemote;
+      fresh.hasWallPass = snap.hasWallPass;
+      fresh.hasBombPass = snap.hasBombPass;
+      fresh.hasFlamePass = snap.hasFlamePass;
+      fresh.hasSpeedBoot = Boolean(snap.hasSpeedBoot);
+      fresh.hasPierceBomb = Boolean(snap.hasPierceBomb);
+    } else {
+      fresh.maxBombs = this.player.maxBombs;
+      fresh.fireRange = this.player.fireRange;
+      fresh.speed = this.player.speed;
+      fresh.hasRemote = this.player.hasRemote;
+      fresh.hasWallPass = this.player.hasWallPass;
+      fresh.hasBombPass = this.player.hasBombPass;
+      fresh.hasFlamePass = this.player.hasFlamePass;
+      fresh.hasSpeedBoot = this.player.hasSpeedBoot;
+      fresh.hasPierceBomb = this.player.hasPierceBomb;
+    }
+    fresh.lives = 3;
+    this.player = fresh;
+    this.enterStageIntro(targetStage, targetBonus);
+  }
+
+  public saveCurrentStage(): SavedGameState {
+    const snapshot: SavedGameState = {
+      stage: Math.max(1, this.stage),
+      isBonusStage: this.isBonusStage,
+      pendingBonusStage: this.pendingBonusStage,
+      score: Math.max(0, this.score),
+      lives: Math.max(1, this.player.lives),
+      maxBombs: this.player.maxBombs,
+      fireRange: this.player.fireRange,
+      speed: this.player.speed,
+      hasRemote: this.player.hasRemote,
+      hasWallPass: this.player.hasWallPass,
+      hasBombPass: this.player.hasBombPass,
+      hasFlamePass: this.player.hasFlamePass,
+      hasSpeedBoot: this.player.hasSpeedBoot,
+      hasPierceBomb: this.player.hasPierceBomb,
+      savedAt: Date.now(),
+    };
+    try {
+      localStorage.setItem(SAVED_GAME_KEY, JSON.stringify(snapshot));
+    } catch {
+      // ignore storage errors
+    }
+    return snapshot;
+  }
+
+  public getSavedGame(): SavedGameState | null {
+    return BombermanEngine.loadSavedGame();
+  }
+
+  public static loadSavedGame(): SavedGameState | null {
+    try {
+      const raw = localStorage.getItem(SAVED_GAME_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<SavedGameState>;
+      if (
+        typeof parsed.stage !== 'number' ||
+        !Number.isFinite(parsed.stage) ||
+        parsed.stage < 1
+      ) {
+        return null;
+      }
+      return {
+        stage: Math.floor(parsed.stage),
+        isBonusStage: Boolean(parsed.isBonusStage),
+        pendingBonusStage: Boolean(parsed.pendingBonusStage),
+        score:
+          typeof parsed.score === 'number' && parsed.score >= 0
+            ? Math.floor(parsed.score)
+            : 0,
+        lives:
+          typeof parsed.lives === 'number' && parsed.lives >= 1
+            ? Math.min(9, Math.floor(parsed.lives))
+            : 3,
+        maxBombs:
+          typeof parsed.maxBombs === 'number' && parsed.maxBombs >= 1
+            ? Math.min(8, Math.floor(parsed.maxBombs))
+            : 1,
+        fireRange:
+          typeof parsed.fireRange === 'number' && parsed.fireRange >= 1
+            ? Math.min(7, Math.floor(parsed.fireRange))
+            : 1,
+        speed:
+          typeof parsed.speed === 'number' && parsed.speed >= 112
+            ? Math.min(220, parsed.speed)
+            : 112,
+        hasRemote: Boolean(parsed.hasRemote),
+        hasWallPass: Boolean(parsed.hasWallPass),
+        hasBombPass: Boolean(parsed.hasBombPass),
+        hasFlamePass: Boolean(parsed.hasFlamePass),
+        hasSpeedBoot: Boolean(parsed.hasSpeedBoot),
+        hasPierceBomb: Boolean(parsed.hasPierceBomb),
+        savedAt:
+          typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  public resumeSavedGame(data?: SavedGameState | null): boolean {
+    const saved = data ?? BombermanEngine.loadSavedGame();
+    if (!saved) return false;
+    retroAudio.unlock();
+    this.stage = saved.stage;
+    this.isBonusStage = saved.isBonusStage;
+    this.pendingBonusStage = saved.pendingBonusStage;
+    this.score = saved.score;
+
+    const restored = this.createFreshPlayer();
+    restored.lives = saved.lives;
+    restored.maxBombs = saved.maxBombs;
+    restored.fireRange = saved.fireRange;
+    restored.speed = saved.speed;
+    restored.hasRemote = saved.hasRemote;
+    restored.hasWallPass = saved.hasWallPass;
+    restored.hasBombPass = saved.hasBombPass;
+    restored.hasFlamePass = saved.hasFlamePass;
+    restored.hasSpeedBoot = Boolean(saved.hasSpeedBoot);
+    restored.hasPierceBomb = Boolean(saved.hasPierceBomb);
+    this.player = restored;
+
+    this.enterStageIntro(saved.stage, saved.isBonusStage);
+    return true;
+  }
+
+  private enterStageIntro(stageNum: number, bonus: boolean): void {
+    this.stage = stageNum;
+    this.isBonusStage = bonus;
+    this.status = 'STAGE_INTRO';
+    this.stageIntroTimer = 1.65;
+
+    this.stageStartSnapshot = {
+      stage: stageNum,
+      isBonusStage: bonus,
+      pendingBonusStage: this.pendingBonusStage,
+      score: this.score,
+      lives: Math.max(1, this.player.lives),
+      maxBombs: this.player.maxBombs,
+      fireRange: this.player.fireRange,
+      speed: this.player.speed,
+      hasRemote: this.player.hasRemote,
+      hasWallPass: this.player.hasWallPass,
+      hasBombPass: this.player.hasBombPass,
+      hasFlamePass: this.player.hasFlamePass,
+      hasSpeedBoot: this.player.hasSpeedBoot,
+      hasPierceBomb: this.player.hasPierceBomb,
+      savedAt: Date.now(),
+    };
+
+    this.player.x = 1.5 * TILE_SIZE;
+    this.player.y = 1.5 * TILE_SIZE;
+    this.player.dir = 'down';
+    this.player.moving = false;
+    this.player.alive = true;
+    this.player.deathTimer = 0;
+    this.player.invulnTimer = bonus ? BONUS_TIME_SECONDS : 1.8;
+    this.player.mysteryTimer = 0;
+    this.player.passThroughBombIds.clear();
+
+    this.setupStage(stageNum, false, bonus);
+    this.snapCamera();
+
+    retroAudio.stopBgm();
+    retroAudio.playStageStart();
+    retroAudio.startBgm(bonus, 1.55);
+    this.pushHud(true);
+  }
+
+  public togglePause(): void {
+    if (this.status === 'PLAYING') {
+      this.status = 'PAUSED';
+      retroAudio.stopBgm();
+      this.pushHud(true);
+    } else if (this.status === 'PAUSED') {
+      this.status = 'PLAYING';
+      const hurry =
+        this.isBonusStage || this.pontanActive || this.timeLeft <= 45;
+      retroAudio.startBgm(hurry, 0.05);
+      this.pushHud(true);
+    }
+  }
+
+  public returnToTitle(): void {
+    this.status = 'TITLE';
+    this.isBonusStage = false;
+    this.pendingBonusStage = false;
+    retroAudio.stopBgm();
+    this.setupStage(1, true, false);
+    this.snapCamera();
+    this.pushHud(true);
+  }
+
+  private snapCamera(): void {
+    if (this.mapMode === 'COMPACT') {
+      this.camX = 0;
+      this.camY = 0;
+      this.lastCamW = this.worldWidth;
+      this.lastCamH = this.worldHeight;
+      return;
+    }
+    const maxCamX = Math.max(0, this.worldWidth - this.lastCamW);
+    const maxCamY = Math.max(0, this.worldHeight - this.lastCamH);
+    this.camX = Math.max(0, Math.min(maxCamX, this.player.x - this.lastCamW / 2));
+    this.camY = Math.max(0, Math.min(maxCamY, this.player.y - this.lastCamH / 2));
+  }
+
+  private setupStage(stageNum: number, isDemo: boolean, bonus: boolean): void {
+    this.grid = [];
+    this.hiddenCells.clear();
+    this.revealedItems = [];
+    this.bombs = [];
+    this.flames = [];
+    this.enemies = [];
+    this.brickAnims = [];
+    this.particles = [];
+    this.popups = [];
+    this.timeLeft = bonus
+      ? BONUS_TIME_SECONDS
+      : DIFFICULTY_CONFIG[this.difficulty].stageTimeSeconds;
+    this.stageClearBonus = 0;
+    this.pontanActive = false;
+    this.hitstopTimer = 0;
+    this.shakeTimer = 0;
+    this.bonusWaveTimer = 2.0;
+
+    // 1. Build outer concrete walls + inner pillar grid (19x13 or 31x13)
+    for (let r = 0; r < GRID_ROWS; r++) {
+      const rowArr: TileType[] = [];
+      for (let c = 0; c < this.gridCols; c++) {
+        const isBorder =
+          r === 0 || r === GRID_ROWS - 1 || c === 0 || c === this.gridCols - 1;
+        const isPillar = r % 2 === 0 && c % 2 === 0;
+        rowArr.push(isBorder || isPillar ? TileType.SOLID : TileType.EMPTY);
+      }
+      this.grid.push(rowArr);
+    }
+
+    if (bonus) {
+      this.door = {
+        col: 1,
+        row: 1,
+        revealed: false,
+        unlocked: false,
+        hitImmunity: 0,
+      };
+      this.spawnBonusWave(stageNum, this.mapMode === 'COMPACT' ? 5 : 8);
+      this.player.x = Math.floor(this.gridCols / 2) * TILE_SIZE + TILE_SIZE / 2;
+      this.player.y = Math.floor(GRID_ROWS / 2) * TILE_SIZE + TILE_SIZE / 2;
+      return;
+    }
+
+    // 2. Place destructible bricks (safe zone around top-left spawn)
+    const brickDensity = isDemo ? 0.34 : Math.min(0.54, 0.34 + (stageNum - 1) * 0.03);
+    const brickCoords: { col: number; row: number }[] = [];
+
+    for (let r = 1; r < GRID_ROWS - 1; r++) {
+      for (let c = 1; c < this.gridCols - 1; c++) {
+        if (this.grid[r][c] !== TileType.EMPTY) continue;
+        if ((c <= 2 && r === 1) || (c === 1 && r <= 2)) {
+          continue;
+        }
+        if (Math.random() < brickDensity) {
+          this.grid[r][c] = TileType.BRICK;
+          brickCoords.push({ col: c, row: r });
+        }
+      }
+    }
+
+    if (brickCoords.length < 10) {
+      for (let r = 2; r < GRID_ROWS - 1 && brickCoords.length < 12; r++) {
+        for (let c = 2; c < this.gridCols - 1 && brickCoords.length < 12; c++) {
+          if (this.grid[r][c] === TileType.EMPTY) {
+            this.grid[r][c] = TileType.BRICK;
+            brickCoords.push({ col: c, row: r });
+          }
+        }
+      }
+    }
+
+    // Shuffle bricks
+    for (let i = brickCoords.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [brickCoords[i], brickCoords[j]] = [brickCoords[j], brickCoords[i]];
+    }
+
+    // Hide Exit Door behind a brick away from spawn
+    const exitIdx = brickCoords.findIndex((b) => b.col + b.row >= 8);
+    const chosenExit =
+      exitIdx >= 0 ? brickCoords.splice(exitIdx, 1)[0] : brickCoords.pop()!;
+    this.door = {
+      col: chosenExit.col,
+      row: chosenExit.row,
+      revealed: false,
+      unlocked: false,
+      hitImmunity: 0,
+    };
+    this.hiddenCells.set(this.cellKey(chosenExit.col, chosenExit.row), {
+      isExit: true,
+    });
+
+    // Place all 8 classic NES power-ups thoughtfully across stages
+    const placeHiddenPowerUp = (type: PowerUpType) => {
+      const b = brickCoords.pop();
+      if (b) {
+        this.hiddenCells.set(this.cellKey(b.col, b.row), { powerUp: type });
+      }
+    };
+
+    if (!isDemo) {
+      placeHiddenPowerUp('BOMB_UP');
+      placeHiddenPowerUp('FIRE_UP');
+      placeHiddenPowerUp('SPEED_UP');
+      if (!this.player.hasSpeedBoot) {
+        placeHiddenPowerUp('SPEED_BOOT');
+      }
+
+      // Ensure Pierce Bomb, Remote, Wall Pass, Bomb Pass, Flame Pass, Mystery are distributed
+      const specialPool: PowerUpType[] = [];
+      if (!this.player.hasPierceBomb) specialPool.push('PIERCE_BOMB');
+      if (!this.player.hasBombPass) specialPool.push('BOMB_PASS');
+      if (!this.player.hasRemote) specialPool.push('REMOTE');
+      if (!this.player.hasWallPass) specialPool.push('WALL_PASS');
+      if (!this.player.hasFlamePass) specialPool.push('FLAME_PASS');
+
+      // Rotate and offer up to 3 special abilities + Mystery per stage so new items appear frequently
+      const offset = (stageNum - 1) % Math.max(1, specialPool.length);
+      const countToPlace = Math.min(3, specialPool.length);
+      for (let k = 0; k < countToPlace; k++) {
+        placeHiddenPowerUp(specialPool[(offset + k) % specialPool.length]);
+      }
+      placeHiddenPowerUp('MYSTERY');
+
+      if (stageNum <= 2) {
+        placeHiddenPowerUp('BOMB_UP');
+        placeHiddenPowerUp('FIRE_UP');
+      }
+    }
+
+    // 3. Spawn monsters across open tiles
+    const openSpots: { col: number; row: number }[] = [];
+    for (let r = 1; r < GRID_ROWS - 1; r++) {
+      for (let c = 1; c < this.gridCols - 1; c++) {
+        if (this.grid[r][c] === TileType.EMPTY) {
+          const dist = Math.abs(c - 1) + Math.abs(r - 1);
+          if (dist >= 5) {
+            openSpots.push({ col: c, row: r });
+          }
+        }
+      }
+    }
+
+    for (let i = openSpots.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [openSpots[i], openSpots[j]] = [openSpots[j], openSpots[i]];
+    }
+
+    const spawnList: EnemyType[] = [];
+    const isCompact = this.mapMode === 'COMPACT';
+    if (isDemo) {
+      spawnList.push(
+        'BALLOOM',
+        'BALLOOM',
+        'ONION',
+        'BARREL',
+        ...(isCompact ? ([] as EnemyType[]) : (['BALLOOM', 'ONION', 'GHOST'] as EnemyType[]))
+      );
+    } else {
+      const balloomCount = isCompact
+        ? Math.max(2, 4 - Math.floor(stageNum / 3))
+        : Math.max(2, 5 - Math.floor(stageNum / 3));
+      const onionCount = isCompact
+        ? Math.min(3, stageNum)
+        : Math.min(5, 1 + stageNum);
+      const barrelCount =
+        stageNum >= 2
+          ? Math.min(isCompact ? 2 : 4, Math.floor(stageNum / 2) + 1)
+          : 0;
+      const ghostCount =
+        stageNum >= 3
+          ? Math.min(isCompact ? 2 : 3, Math.floor((stageNum - 1) / 2))
+          : 0;
+
+      for (let i = 0; i < balloomCount; i++) spawnList.push('BALLOOM');
+      for (let i = 0; i < onionCount; i++) spawnList.push('ONION');
+      for (let i = 0; i < barrelCount; i++) spawnList.push('BARREL');
+      for (let i = 0; i < ghostCount; i++) spawnList.push('GHOST');
+    }
+
+    for (let i = 0; i < spawnList.length && openSpots.length > 0; i++) {
+      const spot = openSpots.pop()!;
+      this.spawnEnemy(spawnList[i], spot.col, spot.row, stageNum);
+    }
+
+    this.player.x = 1.5 * TILE_SIZE;
+    this.player.y = 1.5 * TILE_SIZE;
+    this.player.dir = 'down';
+    this.player.invulnTimer = isDemo ? 9999 : 1.8;
+  }
+
+  private spawnBonusWave(stageNum: number, count: number): void {
+    const types: EnemyType[] = ['BALLOOM', 'ONION', 'BARREL', 'GHOST'];
+    const spots: { col: number; row: number }[] = [];
+    for (let r = 1; r < GRID_ROWS - 1; r++) {
+      for (let c = 1; c < this.gridCols - 1; c++) {
+        if (this.grid[r][c] === TileType.EMPTY) {
+          const px = Math.floor(this.player.x / TILE_SIZE);
+          const py = Math.floor(this.player.y / TILE_SIZE);
+          if (Math.abs(c - px) + Math.abs(r - py) >= 4) {
+            spots.push({ col: c, row: r });
+          }
+        }
+      }
+    }
+    for (let i = 0; i < count && spots.length > 0; i++) {
+      const idx = Math.floor(Math.random() * spots.length);
+      const spot = spots.splice(idx, 1)[0];
+      const t = types[Math.floor(Math.random() * types.length)];
+      this.spawnEnemy(t, spot.col, spot.row, stageNum);
+    }
+  }
+
+  private spawnEnemy(
+    type: EnemyType,
+    col: number,
+    row: number,
+    stageNum: number
+  ): void {
+    const validDirs = ALL_DIRS.filter((d) => {
+      const nc = col + DIR_DELTAS[d].dc;
+      const nr = row + DIR_DELTAS[d].dr;
+      if (type === 'PONTAN') return true;
+      if (type === 'GHOST') {
+        return this.grid[nr]?.[nc] !== undefined && this.grid[nr][nc] !== TileType.SOLID;
+      }
+      return this.grid[nr]?.[nc] === TileType.EMPTY;
+    });
+    const dir =
+      validDirs[Math.floor(Math.random() * Math.max(1, validDirs.length))] ??
+      'left';
+
+    const speedBonus = Math.min(24, (stageNum - 1) * 3);
+    let baseSpeed = 58 + speedBonus;
+    let points = 100;
+    if (type === 'ONION') {
+      baseSpeed = 84 + speedBonus;
+      points = 250;
+    } else if (type === 'BARREL') {
+      baseSpeed = 104 + speedBonus;
+      points = 400;
+    } else if (type === 'GHOST') {
+      baseSpeed = 72 + speedBonus;
+      points = 600;
+    } else if (type === 'PONTAN') {
+      baseSpeed = 142;
+      points = 1000;
+    }
+
+    const speedMult = DIFFICULTY_CONFIG[this.difficulty].enemySpeedMultiplier;
+    const adjustedSpeed = Math.max(24, Math.round(baseSpeed * speedMult));
+
+    this.enemies.push({
+      id: this.nextEntityId++,
+      type,
+      x: (col + 0.5) * TILE_SIZE,
+      y: (row + 0.5) * TILE_SIZE,
+      dir,
+      speed: adjustedSpeed,
+      animTimer: Math.random() * 5,
+      chasing: type === 'PONTAN' || type === 'GHOST',
+      points,
+      alive: true,
+      deathTimer: 0,
+    });
+  }
+
+  private spawnAlarmWave(count: number, preferTypes: EnemyType[]): void {
+    const spots: { col: number; row: number }[] = [];
+    const pCol = Math.floor(this.player.x / TILE_SIZE);
+    const pRow = Math.floor(this.player.y / TILE_SIZE);
+    for (let r = 1; r < GRID_ROWS - 1; r++) {
+      for (let c = 1; c < this.gridCols - 1; c++) {
+        if (this.grid[r][c] === TileType.EMPTY) {
+          if (Math.abs(c - pCol) + Math.abs(r - pRow) >= 4) {
+            spots.push({ col: c, row: r });
+          }
+        }
+      }
+    }
+    for (let i = 0; i < count && spots.length > 0; i++) {
+      const idx = Math.floor(Math.random() * spots.length);
+      const spot = spots.splice(idx, 1)[0];
+      const t = preferTypes[i % preferTypes.length];
+      this.spawnEnemy(t, spot.col, spot.row, this.stage);
+    }
+    this.door.unlocked = false;
+  }
+
+  public update(rawDt: number, input: InputState): void {
+    const dt = Math.min(rawDt, 0.05);
+    this.totalTime += dt;
+
+    if (this.status === 'PAUSED' || this.status === 'GAME_OVER') {
+      return;
+    }
+
+    if (this.status === 'TITLE') {
+      this.updateDemoAttract(dt);
+      return;
+    }
+
+    if (this.status === 'STAGE_INTRO') {
+      this.stageIntroTimer -= dt;
+      if (this.stageIntroTimer <= 0) {
+        this.status = 'PLAYING';
+        this.pushHud(true);
+      }
+      return;
+    }
+
+    if (this.status === 'STAGE_CLEAR') {
+      this.updateParticlesAndPopups(dt);
+      this.stageClearDelay -= dt;
+      if (this.stageClearDelay <= 0) {
+        this.nextStage();
+      }
+      return;
+    }
+
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer -= dt;
+      return;
+    }
+
+    if (this.shakeTimer > 0) {
+      this.shakeTimer = Math.max(0, this.shakeTimer - dt);
+    }
+
+    // Timers
+    if (this.door.hitImmunity > 0) {
+      this.door.hitImmunity = Math.max(0, this.door.hitImmunity - dt);
+    }
+
+    if (this.player.alive) {
+      this.timeLeft = Math.max(0, this.timeLeft - dt);
+
+      if (this.isBonusStage) {
+        this.bonusWaveTimer -= dt;
+        const aliveCount = this.enemies.filter((e) => e.alive).length;
+        if (this.bonusWaveTimer <= 0 || aliveCount < 5) {
+          this.bonusWaveTimer = 2.5;
+          if (aliveCount < 11) {
+            this.spawnBonusWave(this.stage, 4);
+          }
+        }
+        if (this.timeLeft <= 0) {
+          this.completeStage();
+          return;
+        }
+      } else {
+        if (this.timeLeft <= 45 && !this.pontanActive) {
+          retroAudio.setHurryUp(true);
+        }
+        if (this.timeLeft <= 0 && !this.pontanActive) {
+          this.triggerPontanEvent();
+        }
+      }
+    }
+
+    this.updatePlayer(dt, input);
+    this.updateBombs(dt);
+    this.updateFlames(dt);
+    this.updateBrickAnims(dt);
+    this.updateEnemies(dt);
+    this.updateItems(dt);
+    this.updateParticlesAndPopups(dt);
+    this.checkWinCondition();
+
+    this.pushHud(false);
+  }
+
+  private triggerPontanEvent(): void {
+    this.pontanActive = true;
+    retroAudio.setHurryUp(true);
+    retroAudio.playPontanAlarm();
+    this.spawnAlarmWave(4, ['PONTAN']);
+    this.popups.push({
+      x: this.player.x,
+      y: Math.max(24, this.player.y - 24),
+      text: 'HẾT GIỜ! PONTAN XUẤT HIỆN!',
+      color: '#FACC15',
+      life: 2.0,
+    });
+    this.pushHud(true);
+  }
+
+  private updateDemoAttract(dt: number): void {
+    this.demoTimer += dt;
+    for (const enemy of this.enemies) {
+      if (!enemy.alive) continue;
+      enemy.animTimer += dt;
+      this.moveEnemyRandomly(enemy, dt, enemy.type === 'GHOST');
+    }
+    if (this.demoTimer > 2.4 && this.bombs.length < 3) {
+      this.demoTimer = 0;
+      const col = 3 + Math.floor(Math.random() * Math.max(1, this.gridCols - 6));
+      const row = 3 + Math.floor(Math.random() * (GRID_ROWS - 6));
+      if (this.grid[row]?.[col] === TileType.EMPTY) {
+        this.bombs.push({
+          id: this.nextEntityId++,
+          col,
+          row,
+          timer: BOMB_FUSE_SECONDS,
+          range: 2,
+          pulsePhase: Math.random() * Math.PI * 2,
+        });
+      }
+    }
+    for (let i = this.bombs.length - 1; i >= 0; i--) {
+      this.bombs[i].timer -= dt;
+      if (this.bombs[i].timer <= 0) {
+        const b = this.bombs.splice(i, 1)[0];
+        this.createVisualFlameOnly(b.col, b.row, b.range);
+      }
+    }
+    for (let i = this.flames.length - 1; i >= 0; i--) {
+      this.flames[i].timer -= dt;
+      if (this.flames[i].timer <= 0) this.flames.splice(i, 1);
+    }
+    this.updateParticlesAndPopups(dt);
+  }
+
+  private createVisualFlameOnly(col: number, row: number, range: number): void {
+    const tiles = this.computeFlameTiles(col, row, range, false, false);
+    this.flames.push({
+      id: this.nextEntityId++,
+      timer: FLAME_DURATION_SECONDS,
+      tiles,
+    });
+  }
+
+  private updatePlayer(dt: number, input: InputState): void {
+    const p = this.player;
+    if (!p.alive) {
+      p.deathTimer -= dt;
+      if (p.deathTimer <= 0) {
+        if (p.lives > 0) {
+          p.x = 1.5 * TILE_SIZE;
+          p.y = 1.5 * TILE_SIZE;
+          p.dir = 'down';
+          p.alive = true;
+          p.invulnTimer = 2.2;
+          p.passThroughBombIds.clear();
+        } else {
+          this.status = 'GAME_OVER';
+          retroAudio.stopBgm();
+          retroAudio.playGameOver();
+          this.saveHighScore();
+          this.pushHud(true);
+        }
+      }
+      return;
+    }
+
+    if (p.invulnTimer > 0 && !this.isBonusStage) {
+      p.invulnTimer = Math.max(0, p.invulnTimer - dt);
+    }
+    if (p.mysteryTimer > 0) {
+      p.mysteryTimer = Math.max(0, p.mysteryTimer - dt);
+    }
+
+    if (input.bombJustPressed) {
+      this.tryPlaceBomb();
+    }
+
+    if (
+      input.remoteDetonateJustPressed &&
+      p.hasRemote &&
+      this.bombs.length > 0
+    ) {
+      let oldestIdx = 0;
+      for (let i = 1; i < this.bombs.length; i++) {
+        if (this.bombs[i].timer < this.bombs[oldestIdx].timer) {
+          oldestIdx = i;
+        }
+      }
+      const targetBomb = this.bombs.splice(oldestIdx, 1)[0];
+      retroAudio.playDetonateTrigger();
+      this.detonateBomb(targetBomb);
+      this.pushHud(true);
+    }
+
+    const rawDx = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+    const rawDy = (input.down ? 1 : 0) - (input.up ? 1 : 0);
+    const step = p.speed * dt;
+
+    let dx = rawDx;
+    let dy = rawDy;
+
+    if (rawDx !== 0 && rawDy !== 0) {
+      // Prioritize newly pressed axis when turning, or whichever axis can move/corner-slide
+      const canH = this.canMoveOrCornerSlide(rawDx, 0, step);
+      const canV = this.canMoveOrCornerSlide(0, rawDy, step);
+      const newH = this.prevInputDx === 0;
+      const newV = this.prevInputDy === 0;
+
+      if (newV && !newH) {
+        if (canV) {
+          dx = 0;
+        } else {
+          dy = 0;
+        }
+      } else if (newH && !newV) {
+        if (canH) {
+          dy = 0;
+        } else {
+          dx = 0;
+        }
+      } else if (p.dir === 'up' || p.dir === 'down') {
+        if (canH && !canV) {
+          dy = 0;
+        } else {
+          dx = 0;
+        }
+      } else {
+        if (canV && !canH) {
+          dx = 0;
+        } else {
+          dy = 0;
+        }
+      }
+    }
+
+    this.prevInputDx = rawDx;
+    this.prevInputDy = rawDy;
+
+    p.moving = dx !== 0 || dy !== 0;
+
+    if (p.moving) {
+      if (dx < 0) p.dir = 'left';
+      else if (dx > 0) p.dir = 'right';
+      else if (dy < 0) p.dir = 'up';
+      else if (dy > 0) p.dir = 'down';
+
+      const prevStepPhase = Math.floor(p.walkTimer * 6);
+      p.walkTimer += dt;
+      const nextStepPhase = Math.floor(p.walkTimer * 6);
+      if (nextStepPhase !== prevStepPhase) {
+        p.stepToggle = !p.stepToggle;
+        retroAudio.playStep(p.stepToggle);
+        if (p.hasSpeedBoot) {
+          this.pushParticle({
+            kind: 'dust',
+            x: p.x - dx * 6,
+            y: p.y + 8 - dy * 4,
+            prevX: p.x,
+            prevY: p.y + 8,
+            vx: -dx * 22 + (Math.random() - 0.5) * 14,
+            vy: -dy * 14 - 8,
+            gravity: -12,
+            drag: 0.9,
+            size: 4,
+            color: '#FEF08A',
+            life: 0.24,
+            maxLife: 0.24,
+          });
+        }
+      }
+
+      this.movePlayerWithCornerAssist(dx, dy, step);
+    }
+
+    for (const bombId of Array.from(p.passThroughBombIds)) {
+      const bomb = this.bombs.find((b) => b.id === bombId);
+      if (
+        !bomb ||
+        !this.circleOverlapsTile(p.x, p.y, 10.5, bomb.col, bomb.row)
+      ) {
+        p.passThroughBombIds.delete(bombId);
+      }
+    }
+  }
+
+  private canMoveOrCornerSlide(dx: number, dy: number, step: number): boolean {
+    const p = this.player;
+    const radius = 10.5;
+    if (!this.collidesWithObstacles(p.x + dx * step, p.y + dy * step, radius, true, false)) {
+      return true;
+    }
+    return this.findCornerSlideTarget(dx, dy) !== null;
+  }
+
+  private findCornerSlideTarget(
+    dx: number,
+    dy: number
+  ): { axis: 'x' | 'y'; offset: number } | null {
+    const p = this.player;
+    const tileCol = Math.floor(p.x / TILE_SIZE);
+    const tileRow = Math.floor(p.y / TILE_SIZE);
+    const snapRange = TILE_SIZE * 0.78; // ~25px forgiving corner rounding around pillars
+
+    if (dx !== 0) {
+      const aheadCol = tileCol + dx;
+      let bestOffset: number | null = null;
+      let bestDist = Infinity;
+
+      for (const r of [tileRow - 1, tileRow, tileRow + 1]) {
+        if (r !== tileRow && !this.isTileWalkable(tileCol, r, true, false)) {
+          continue;
+        }
+        if (!this.isTileWalkable(aheadCol, r, true, false)) {
+          continue;
+        }
+        const candCenterY = (r + 0.5) * TILE_SIZE;
+        const offset = candCenterY - p.y;
+        const dist = Math.abs(offset);
+        if (dist <= snapRange && dist < bestDist) {
+          bestDist = dist;
+          bestOffset = offset;
+        }
+      }
+
+      if (bestOffset !== null && Math.abs(bestOffset) > 0.25) {
+        return { axis: 'y', offset: bestOffset };
+      }
+      return null;
+    }
+
+    if (dy !== 0) {
+      const aheadRow = tileRow + dy;
+      let bestOffset: number | null = null;
+      let bestDist = Infinity;
+
+      for (const c of [tileCol - 1, tileCol, tileCol + 1]) {
+        if (c !== tileCol && !this.isTileWalkable(c, tileRow, true, false)) {
+          continue;
+        }
+        if (!this.isTileWalkable(c, aheadRow, true, false)) {
+          continue;
+        }
+        const candCenterX = (c + 0.5) * TILE_SIZE;
+        const offset = candCenterX - p.x;
+        const dist = Math.abs(offset);
+        if (dist <= snapRange && dist < bestDist) {
+          bestDist = dist;
+          bestOffset = offset;
+        }
+      }
+
+      if (bestOffset !== null && Math.abs(bestOffset) > 0.25) {
+        return { axis: 'x', offset: bestOffset };
+      }
+      return null;
+    }
+
+    return null;
+  }
+
+  private movePlayerWithCornerAssist(
+    dx: number,
+    dy: number,
+    step: number
+  ): void {
+    // Sub-step movement in <= 4px chunks so high-speed Speed Boot never tunnels or snags on corners
+    const subSteps = Math.max(1, Math.ceil(step / 4));
+    const subStep = step / subSteps;
+
+    for (let s = 0; s < subSteps; s++) {
+      this.stepPlayerWithCornerAssist(dx, dy, subStep);
+    }
+  }
+
+  private stepPlayerWithCornerAssist(
+    dx: number,
+    dy: number,
+    step: number
+  ): void {
+    const p = this.player;
+    const radius = 10.5;
+
+    const targetX = p.x + dx * step;
+    const targetY = p.y + dy * step;
+
+    if (!this.collidesWithObstacles(targetX, targetY, radius, true, false)) {
+      p.x = targetX;
+      p.y = targetY;
+      return;
+    }
+
+    // Smooth corner sliding around pillars/bricks/bombs into nearest open lane
+    const slide = this.findCornerSlideTarget(dx, dy);
+    if (slide) {
+      const slideStep = Math.min(step * 1.15, Math.abs(slide.offset));
+      if (slide.axis === 'y') {
+        const nextY = p.y + Math.sign(slide.offset) * slideStep;
+        if (!this.collidesWithObstacles(p.x, nextY, radius, true, false)) {
+          p.y = nextY;
+          if (!this.collidesWithObstacles(p.x + dx * step, p.y, radius, true, false)) {
+            p.x += dx * step;
+          } else if (!this.collidesWithObstacles(p.x + dx * step * 0.5, p.y, radius, true, false)) {
+            p.x += dx * step * 0.5;
+          }
+          return;
+        }
+      } else {
+        const nextX = p.x + Math.sign(slide.offset) * slideStep;
+        if (!this.collidesWithObstacles(nextX, p.y, radius, true, false)) {
+          p.x = nextX;
+          if (!this.collidesWithObstacles(p.x, p.y + dy * step, radius, true, false)) {
+            p.y += dy * step;
+          } else if (!this.collidesWithObstacles(p.x, p.y + dy * step * 0.5, radius, true, false)) {
+            p.y += dy * step * 0.5;
+          }
+          return;
+        }
+      }
+    }
+
+    // If squarely facing a flat wall, allow closing any remaining tiny sub-step gap
+    for (const frac of [0.5, 0.25]) {
+      const subX = p.x + dx * step * frac;
+      const subY = p.y + dy * step * frac;
+      if (!this.collidesWithObstacles(subX, subY, radius, true, false)) {
+        p.x = subX;
+        p.y = subY;
+        return;
+      }
+    }
+  }
+
+  private circleOverlapsTile(
+    cx: number,
+    cy: number,
+    r: number,
+    col: number,
+    row: number
+  ): boolean {
+    const left = col * TILE_SIZE;
+    const right = left + TILE_SIZE;
+    const top = row * TILE_SIZE;
+    const bottom = top + TILE_SIZE;
+    const closestX = Math.max(left, Math.min(cx, right));
+    const closestY = Math.max(top, Math.min(cy, bottom));
+    const distX = cx - closestX;
+    const distY = cy - closestY;
+    return distX * distX + distY * distY < r * r;
+  }
+
+  private isTileWalkable(
+    col: number,
+    row: number,
+    isPlayer: boolean,
+    canPassBricks: boolean
+  ): boolean {
+    if (col < 0 || col >= this.gridCols || row < 0 || row >= GRID_ROWS) return false;
+    const tile = this.grid[row][col];
+    if (tile === TileType.SOLID) return false;
+    if (tile === TileType.BRICK) {
+      if (isPlayer) {
+        if (!this.player.hasWallPass) return false;
+      } else if (!canPassBricks) {
+        return false;
+      }
+    }
+    for (const bomb of this.bombs) {
+      if (bomb.col === col && bomb.row === row) {
+        if (
+          isPlayer &&
+          (this.player.hasBombPass || this.player.passThroughBombIds.has(bomb.id))
+        ) {
+          continue;
+        }
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private collidesWithObstacles(
+    cx: number,
+    cy: number,
+    radius: number,
+    isPlayer: boolean,
+    canPassBricks: boolean
+  ): boolean {
+    const minCol = Math.floor((cx - radius) / TILE_SIZE);
+    const maxCol = Math.floor((cx + radius) / TILE_SIZE);
+    const minRow = Math.floor((cy - radius) / TILE_SIZE);
+    const maxRow = Math.floor((cy + radius) / TILE_SIZE);
+
+    for (let r = minRow; r <= maxRow; r++) {
+      for (let c = minCol; c <= maxCol; c++) {
+        if (!this.isTileWalkable(c, r, isPlayer, canPassBricks)) {
+          if (this.circleOverlapsTile(cx, cy, radius, c, r)) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  private tryPlaceBomb(): void {
+    const p = this.player;
+    if (!p.alive) return;
+    const effectiveMax = this.isBonusStage ? 99 : p.maxBombs;
+    if (this.bombs.length >= effectiveMax) return;
+
+    const col = Math.floor(p.x / TILE_SIZE);
+    const row = Math.floor(p.y / TILE_SIZE);
+
+    if (this.grid[row]?.[col] !== TileType.EMPTY) return;
+    if (this.bombs.some((b) => b.col === col && b.row === row)) return;
+
+    const bomb: Bomb = {
+      id: this.nextEntityId++,
+      col,
+      row,
+      timer: BOMB_FUSE_SECONDS,
+      range: p.fireRange,
+      pulsePhase: this.totalTime,
+      pierceWalls: p.hasPierceBomb,
+    };
+    this.bombs.push(bomb);
+    p.passThroughBombIds.add(bomb.id);
+    retroAudio.playPlaceBomb();
+    this.pushHud(true);
+  }
+
+  private updateBombs(dt: number): void {
+    for (let i = this.bombs.length - 1; i >= 0; i--) {
+      this.bombs[i].timer -= dt;
+      if (this.bombs[i].timer <= 0) {
+        const bomb = this.bombs.splice(i, 1)[0];
+        this.detonateBomb(bomb);
+      }
+    }
+  }
+
+  private detonateBomb(bomb: Bomb): void {
+    retroAudio.playExplosion();
+    this.triggerShake(0.22, 4.5);
+    this.hitstopTimer = Math.max(this.hitstopTimer, 0.025);
+
+    const tiles = this.computeFlameTiles(
+      bomb.col,
+      bomb.row,
+      bomb.range,
+      true,
+      Boolean(bomb.pierceWalls)
+    );
+    this.flames.push({
+      id: this.nextEntityId++,
+      timer: FLAME_DURATION_SECONDS,
+      tiles,
+    });
+
+    for (const ft of tiles) {
+      const cx = (ft.col + 0.5) * TILE_SIZE;
+      const cy = (ft.row + 0.5) * TILE_SIZE;
+      this.spawnSparks(cx, cy, ft.kind === 'center' ? 8 : 4, false);
+
+      for (const other of this.bombs) {
+        if (
+          other.col === ft.col &&
+          other.row === ft.row &&
+          other.timer > 0.03
+        ) {
+          other.timer = 0.03;
+          this.spawnSparks(
+            (other.col + 0.5) * TILE_SIZE,
+            (other.row + 0.5) * TILE_SIZE,
+            6,
+            true
+          );
+        }
+      }
+    }
+  }
+
+  private computeFlameTiles(
+    originCol: number,
+    originRow: number,
+    range: number,
+    destroyBricks: boolean,
+    pierceWalls: boolean
+  ): FlameTile[] {
+    const tiles: FlameTile[] = [{ col: originCol, row: originRow, kind: 'center' }];
+
+    const dirs: {
+      dc: number;
+      dr: number;
+      mid: FlameTile['kind'];
+      end: FlameTile['kind'];
+    }[] = [
+      { dc: 0, dr: -1, mid: 'v', end: 'up_end' },
+      { dc: 0, dr: 1, mid: 'v', end: 'down_end' },
+      { dc: -1, dr: 0, mid: 'h', end: 'left_end' },
+      { dc: 1, dr: 0, mid: 'h', end: 'right_end' },
+    ];
+
+    for (const d of dirs) {
+      for (let step = 1; step <= range; step++) {
+        const c = originCol + d.dc * step;
+        const r = originRow + d.dr * step;
+        if (c < 0 || c >= this.gridCols || r < 0 || r >= GRID_ROWS) break;
+
+        const cell = this.grid[r][c];
+        if (cell === TileType.SOLID) break;
+
+        const isLast = step === range;
+        if (cell === TileType.BRICK) {
+          if (destroyBricks) {
+            this.destroyBrickAt(c, r);
+          }
+          if (pierceWalls) {
+            tiles.push({
+              col: c,
+              row: r,
+              kind: isLast ? d.end : d.mid,
+            });
+            continue;
+          }
+          tiles.push({ col: c, row: r, kind: d.end });
+          break;
+        }
+
+        tiles.push({
+          col: c,
+          row: r,
+          kind: isLast ? d.end : d.mid,
+        });
+      }
+    }
+
+    return tiles;
+  }
+
+  private destroyBrickAt(col: number, row: number): void {
+    this.grid[row][col] = TileType.EMPTY;
+    this.brickAnims.push({ col, row, timer: 0.32 });
+    this.addScore(10);
+
+    const cx = (col + 0.5) * TILE_SIZE;
+    const cy = (row + 0.5) * TILE_SIZE;
+    this.spawnBrickDebris(cx, cy);
+    this.spawnSparks(cx, cy, 5, false);
+
+    const key = this.cellKey(col, row);
+    const hidden = this.hiddenCells.get(key);
+    if (hidden) {
+      this.hiddenCells.delete(key);
+      if (hidden.isExit) {
+        this.door.revealed = true;
+        this.door.hitImmunity = FLAME_DURATION_SECONDS + 0.25;
+        this.door.unlocked =
+          this.enemies.filter((e) => e.alive).length === 0;
+      }
+      if (hidden.powerUp) {
+        this.revealedItems.push({
+          id: this.nextEntityId++,
+          col,
+          row,
+          type: hidden.powerUp,
+          spawnImmunity: FLAME_DURATION_SECONDS + 0.2,
+        });
+      }
+    }
+  }
+
+  private updateFlames(dt: number): void {
+    for (let i = this.flames.length - 1; i >= 0; i--) {
+      const f = this.flames[i];
+      f.timer -= dt;
+
+      const flameImmune =
+        this.isBonusStage ||
+        this.player.hasFlamePass ||
+        this.player.mysteryTimer > 0 ||
+        this.player.invulnTimer > 0;
+
+      for (const ft of f.tiles) {
+        if (this.player.alive && !flameImmune) {
+          if (
+            this.circleOverlapsTile(
+              this.player.x,
+              this.player.y,
+              10,
+              ft.col,
+              ft.row
+            )
+          ) {
+            this.killPlayer();
+          }
+        }
+
+        for (const enemy of this.enemies) {
+          if (!enemy.alive) continue;
+          if (
+            this.circleOverlapsTile(enemy.x, enemy.y, 11, ft.col, ft.row)
+          ) {
+            this.killEnemy(enemy);
+          }
+        }
+
+        // Classic NES rule: flame hitting revealed Exit Door spawns extra enemies!
+        if (
+          !this.isBonusStage &&
+          this.door.revealed &&
+          this.door.hitImmunity <= 0 &&
+          this.door.col === ft.col &&
+          this.door.row === ft.row
+        ) {
+          this.door.hitImmunity = 1.5;
+          retroAudio.playPontanAlarm();
+          this.spawnAlarmWave(3, ['ONION', 'BARREL', 'GHOST']);
+          this.popups.push({
+            x: (this.door.col + 0.5) * TILE_SIZE,
+            y: this.door.row * TILE_SIZE,
+            text: 'CỬA BỊ CHÁY! +QUÁI!',
+            color: '#F87171',
+            life: 1.5,
+          });
+          this.pushHud(true);
+        }
+
+        // Classic NES rule: flame hitting revealed Power-Up destroys it & spawns new enemies!
+        for (let k = this.revealedItems.length - 1; k >= 0; k--) {
+          const item = this.revealedItems[k];
+          if (
+            item.spawnImmunity <= 0 &&
+            item.col === ft.col &&
+            item.row === ft.row
+          ) {
+            this.spawnSparks(
+              (item.col + 0.5) * TILE_SIZE,
+              (item.row + 0.5) * TILE_SIZE,
+              8,
+              true
+            );
+            this.revealedItems.splice(k, 1);
+            retroAudio.playPontanAlarm();
+            this.spawnAlarmWave(2, ['BALLOOM', 'BARREL']);
+            this.popups.push({
+              x: (item.col + 0.5) * TILE_SIZE,
+              y: item.row * TILE_SIZE,
+              text: 'MẤT ĐỒ! +QUÁI!',
+              color: '#FB923C',
+              life: 1.4,
+            });
+            this.pushHud(true);
+          }
+        }
+      }
+
+      if (f.timer <= 0) {
+        this.flames.splice(i, 1);
+      }
+    }
+  }
+
+  private killEnemy(enemy: Enemy): void {
+    enemy.alive = false;
+    enemy.deathTimer = 0.45;
+    this.addScore(enemy.points);
+    this.hitstopTimer = Math.max(this.hitstopTimer, 0.04);
+    retroAudio.playEnemyKill();
+
+    this.popups.push({
+      x: enemy.x,
+      y: enemy.y - 8,
+      text: `+${enemy.points}`,
+      color: '#FEF08A',
+      life: 0.9,
+    });
+
+    const shardColors =
+      enemy.type === 'BALLOOM'
+        ? ['#EF4444', '#FCA5A5', '#B91C1C']
+        : enemy.type === 'BARREL'
+          ? ['#D97706', '#FDBA74', '#64748B']
+          : enemy.type === 'GHOST'
+            ? ['#A78BFA', '#DDD6FE', '#7C3AED']
+            : enemy.type === 'PONTAN'
+              ? ['#FACC15', '#FEF08A', '#EA580C']
+              : ['#4ADE80', '#22C55E', '#FEF08A'];
+
+    for (let i = 0; i < 10; i++) {
+      const angle = (Math.PI * 2 * i) / 10 + Math.random() * 0.4;
+      const spd = 65 + Math.random() * 85;
+      this.pushParticle({
+        kind: 'rubble',
+        x: enemy.x,
+        y: enemy.y,
+        prevX: enemy.x,
+        prevY: enemy.y,
+        vx: Math.cos(angle) * spd,
+        vy: Math.sin(angle) * spd - 35,
+        gravity: 240,
+        drag: 0.96,
+        size: 4,
+        color: shardColors[i % shardColors.length],
+        life: 0.45,
+        maxLife: 0.45,
+      });
+    }
+    this.spawnSparks(enemy.x, enemy.y, 6, true);
+
+    if (!this.isBonusStage) {
+      const aliveCount = this.enemies.filter((e) => e.alive).length;
+      if (aliveCount === 0 && !this.door.unlocked) {
+        this.door.unlocked = true;
+        retroAudio.playDoorUnlock();
+        if (this.door.revealed) {
+          this.popups.push({
+            x: (this.door.col + 0.5) * TILE_SIZE,
+            y: this.door.row * TILE_SIZE,
+            text: 'CỬA MỞ!',
+            color: '#34D399',
+            life: 1.4,
+          });
+        }
+      }
+    }
+    this.pushHud(true);
+  }
+
+  private killPlayer(): void {
+    if (!this.player.alive) return;
+    this.player.alive = false;
+    this.player.deathTimer = 1.05;
+    this.player.lives -= 1;
+    this.triggerShake(0.35, 6);
+    retroAudio.playDeath();
+    this.pushHud(true);
+  }
+
+  private updateEnemies(dt: number): void {
+    const enemyImmune =
+      this.isBonusStage ||
+      this.player.mysteryTimer > 0 ||
+      this.player.invulnTimer > 0;
+
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const e = this.enemies[i];
+      if (!e.alive) {
+        e.deathTimer -= dt;
+        if (e.deathTimer <= 0) {
+          this.enemies.splice(i, 1);
+        }
+        continue;
+      }
+
+      e.animTimer += dt;
+
+      if (e.type === 'PONTAN') {
+        this.moveEnemyPontan(e, dt);
+      } else if (e.type === 'GHOST') {
+        this.moveEnemyChaser(e, dt, true);
+      } else if (e.type === 'ONION' || e.type === 'BARREL') {
+        this.moveEnemyChaser(e, dt, false);
+      } else {
+        this.moveEnemyRandomly(e, dt, false);
+      }
+
+      if (this.player.alive && !enemyImmune) {
+        const dx = this.player.x - e.x;
+        const dy = this.player.y - e.y;
+        if (dx * dx + dy * dy < 19 * 19) {
+          this.killPlayer();
+        }
+      }
+    }
+  }
+
+  private moveEnemyPontan(e: Enemy, dt: number): void {
+    // Flies smoothly straight toward player, ignoring all inner walls/bricks
+    const dx = this.player.x - e.x;
+    const dy = this.player.y - e.y;
+    const dist = Math.hypot(dx, dy) || 1;
+    const step = e.speed * dt;
+    e.x += (dx / dist) * step;
+    e.y += (dy / dist) * step;
+    e.x = Math.max(1.2 * TILE_SIZE, Math.min(this.worldWidth - 1.2 * TILE_SIZE, e.x));
+    e.y = Math.max(1.2 * TILE_SIZE, Math.min(this.worldHeight - 1.2 * TILE_SIZE, e.y));
+    if (Math.abs(dx) > Math.abs(dy)) {
+      e.dir = dx < 0 ? 'left' : 'right';
+    } else {
+      e.dir = dy < 0 ? 'up' : 'down';
+    }
+  }
+
+  private moveEnemyRandomly(
+    e: Enemy,
+    dt: number,
+    canPassBricks: boolean
+  ): void {
+    const step = e.speed * dt;
+    const col = Math.floor(e.x / TILE_SIZE);
+    const row = Math.floor(e.y / TILE_SIZE);
+    const centerX = (col + 0.5) * TILE_SIZE;
+    const centerY = (row + 0.5) * TILE_SIZE;
+
+    const delta = DIR_DELTAS[e.dir];
+    const nextX = e.x + delta.dc * step;
+    const nextY = e.y + delta.dr * step;
+
+    const blocked = this.collidesWithObstacles(
+      nextX,
+      nextY,
+      12,
+      false,
+      canPassBricks
+    );
+    const nearCenter =
+      Math.abs(e.x - centerX) <= step + 1 &&
+      Math.abs(e.y - centerY) <= step + 1;
+
+    if (blocked || (nearCenter && Math.random() < 0.25)) {
+      if (nearCenter) {
+        e.x = centerX;
+        e.y = centerY;
+      }
+      const openDirs = ALL_DIRS.filter((d) =>
+        this.isTileWalkable(
+          col + DIR_DELTAS[d].dc,
+          row + DIR_DELTAS[d].dr,
+          false,
+          canPassBricks
+        )
+      );
+      if (openDirs.length > 0) {
+        const opposite: Record<Direction, Direction> = {
+          up: 'down',
+          down: 'up',
+          left: 'right',
+          right: 'left',
+        };
+        const nonReverse = openDirs.filter((d) => d !== opposite[e.dir]);
+        const choices = nonReverse.length > 0 ? nonReverse : openDirs;
+        e.dir = choices[Math.floor(Math.random() * choices.length)];
+      }
+    } else {
+      e.x = nextX;
+      e.y = nextY;
+      if (delta.dc !== 0) e.y += (centerY - e.y) * Math.min(1, dt * 10);
+      if (delta.dr !== 0) e.x += (centerX - e.x) * Math.min(1, dt * 10);
+    }
+  }
+
+  private moveEnemyChaser(
+    e: Enemy,
+    dt: number,
+    canPassBricks: boolean
+  ): void {
+    const step = e.speed * dt;
+    const col = Math.floor(e.x / TILE_SIZE);
+    const row = Math.floor(e.y / TILE_SIZE);
+    const centerX = (col + 0.5) * TILE_SIZE;
+    const centerY = (row + 0.5) * TILE_SIZE;
+
+    const pCol = Math.floor(this.player.x / TILE_SIZE);
+    const pRow = Math.floor(this.player.y / TILE_SIZE);
+
+    const nearCenter =
+      Math.abs(e.x - centerX) <= step + 1.5 &&
+      Math.abs(e.y - centerY) <= step + 1.5;
+    const delta = DIR_DELTAS[e.dir];
+    const blocked = this.collidesWithObstacles(
+      e.x + delta.dc * step,
+      e.y + delta.dr * step,
+      12,
+      false,
+      canPassBricks
+    );
+
+    if (nearCenter || blocked) {
+      if (nearCenter) {
+        e.x = centerX;
+        e.y = centerY;
+      }
+      const chaseDir = this.findBfsDirection(
+        col,
+        row,
+        pCol,
+        pRow,
+        canPassBricks
+      );
+      if (chaseDir) {
+        e.dir = chaseDir;
+        e.chasing = true;
+      } else {
+        e.chasing = false;
+        const openDirs = ALL_DIRS.filter((d) =>
+          this.isTileWalkable(
+            col + DIR_DELTAS[d].dc,
+            row + DIR_DELTAS[d].dr,
+            false,
+            canPassBricks
+          )
+        );
+        if (openDirs.length > 0) {
+          openDirs.sort((a, b) => {
+            const da =
+              Math.abs(col + DIR_DELTAS[a].dc - pCol) +
+              Math.abs(row + DIR_DELTAS[a].dr - pRow);
+            const db =
+              Math.abs(col + DIR_DELTAS[b].dc - pCol) +
+              Math.abs(row + DIR_DELTAS[b].dr - pRow);
+            return da - db;
+          });
+          e.dir =
+            Math.random() < 0.78
+              ? openDirs[0]
+              : openDirs[Math.floor(Math.random() * openDirs.length)];
+        }
+      }
+    }
+
+    const activeDelta = DIR_DELTAS[e.dir];
+    const nx = e.x + activeDelta.dc * step;
+    const ny = e.y + activeDelta.dr * step;
+    if (!this.collidesWithObstacles(nx, ny, 12, false, canPassBricks)) {
+      e.x = nx;
+      e.y = ny;
+      if (activeDelta.dc !== 0) e.y += (centerY - e.y) * Math.min(1, dt * 12);
+      if (activeDelta.dr !== 0) e.x += (centerX - e.x) * Math.min(1, dt * 12);
+    }
+  }
+
+  private findBfsDirection(
+    startCol: number,
+    startRow: number,
+    goalCol: number,
+    goalRow: number,
+    canPassBricks: boolean
+  ): Direction | null {
+    if (startCol === goalCol && startRow === goalRow) return null;
+
+    const visited = new Set<string>();
+    visited.add(this.cellKey(startCol, startRow));
+
+    const queue: { col: number; row: number; firstDir: Direction }[] = [];
+
+    for (const d of ALL_DIRS) {
+      const nc = startCol + DIR_DELTAS[d].dc;
+      const nr = startRow + DIR_DELTAS[d].dr;
+      if (this.isTileWalkable(nc, nr, false, canPassBricks)) {
+        if (nc === goalCol && nr === goalRow) return d;
+        visited.add(this.cellKey(nc, nr));
+        queue.push({ col: nc, row: nr, firstDir: d });
+      }
+    }
+
+    let checks = 0;
+    while (queue.length > 0 && checks < 420) {
+      checks++;
+      const cur = queue.shift()!;
+      for (const d of ALL_DIRS) {
+        const nc = cur.col + DIR_DELTAS[d].dc;
+        const nr = cur.row + DIR_DELTAS[d].dr;
+        const key = this.cellKey(nc, nr);
+        if (visited.has(key)) continue;
+        if (!this.isTileWalkable(nc, nr, false, canPassBricks)) continue;
+        if (nc === goalCol && nr === goalRow) {
+          return cur.firstDir;
+        }
+        visited.add(key);
+        queue.push({ col: nc, row: nr, firstDir: cur.firstDir });
+      }
+    }
+
+    return null;
+  }
+
+  private updateItems(dt: number): void {
+    const pCol = Math.floor(this.player.x / TILE_SIZE);
+    const pRow = Math.floor(this.player.y / TILE_SIZE);
+
+    for (let i = this.revealedItems.length - 1; i >= 0; i--) {
+      const item = this.revealedItems[i];
+      if (item.spawnImmunity > 0) {
+        item.spawnImmunity = Math.max(0, item.spawnImmunity - dt);
+      }
+      if (this.player.alive && item.col === pCol && item.row === pRow) {
+        this.revealedItems.splice(i, 1);
+        retroAudio.playPowerUp();
+        this.addScore(200);
+
+        let label = '+VẬT PHẨM!';
+        let color = '#FACC15';
+
+        switch (item.type) {
+          case 'BOMB_UP':
+            this.player.maxBombs = Math.min(8, this.player.maxBombs + 1);
+            label = '+1 BOM';
+            color = '#60A5FA';
+            break;
+          case 'FIRE_UP':
+            this.player.fireRange = Math.min(7, this.player.fireRange + 1);
+            label = '+1 LỬA';
+            color = '#FB923C';
+            break;
+          case 'SPEED_UP':
+            this.player.speed = Math.min(
+              this.player.hasSpeedBoot ? 220 : 184,
+              this.player.speed + 18
+            );
+            label = '+TỐC ĐỘ!';
+            color = '#38BDF8';
+            break;
+          case 'SPEED_BOOT':
+            this.player.hasSpeedBoot = true;
+            this.player.speed = Math.min(
+              220,
+              Math.max(this.player.speed + 36, 158)
+            );
+            label = '+GIÀY TĂNG TỐC!';
+            color = '#FBBF24';
+            break;
+          case 'REMOTE':
+            this.player.hasRemote = true;
+            label = '+KÍCH NỔ!';
+            color = '#38BDF8';
+            break;
+          case 'WALL_PASS':
+            this.player.hasWallPass = true;
+            label = '+XUYÊN GẠCH!';
+            color = '#C084FC';
+            break;
+          case 'BOMB_PASS':
+            this.player.hasBombPass = true;
+            label = '+XUYÊN BOM!';
+            color = '#67E8F9';
+            break;
+          case 'PIERCE_BOMB':
+            this.player.hasPierceBomb = true;
+            label = '+BOM XUYÊN TƯỜNG!';
+            color = '#FB7185';
+            break;
+          case 'FLAME_PASS':
+            this.player.hasFlamePass = true;
+            label = '+MIỄN LỬA!';
+            color = '#60A5FA';
+            break;
+          case 'MYSTERY':
+            this.player.mysteryTimer = 10.0;
+            label = 'BẤT TỬ 10s!';
+            color = '#F472B6';
+            break;
+        }
+
+        this.popups.push({
+          x: (item.col + 0.5) * TILE_SIZE,
+          y: item.row * TILE_SIZE,
+          text: label,
+          color,
+          life: 1.2,
+        });
+        this.pushHud(true);
+      }
+    }
+  }
+
+  private checkWinCondition(): void {
+    if (
+      this.isBonusStage ||
+      !this.player.alive ||
+      !this.door.revealed ||
+      !this.door.unlocked
+    ) {
+      return;
+    }
+    const pCol = Math.floor(this.player.x / TILE_SIZE);
+    const pRow = Math.floor(this.player.y / TILE_SIZE);
+    if (pCol === this.door.col && pRow === this.door.row) {
+      this.completeStage();
+    }
+  }
+
+  private completeStage(): void {
+    this.status = 'STAGE_CLEAR';
+    this.stageClearDelay = 2.6;
+    if (this.isBonusStage) {
+      this.stageClearBonus = 1000;
+      this.pendingBonusStage = false;
+    } else {
+      this.stageClearBonus = Math.round(this.timeLeft) * 10 + this.stage * 200;
+      if (this.stage % 5 === 0) {
+        this.pendingBonusStage = true;
+      }
+    }
+    this.addScore(this.stageClearBonus);
+    this.saveHighScore();
+    retroAudio.stopBgm();
+    retroAudio.playStageClear();
+    this.pushHud(true);
+  }
+
+  private updateBrickAnims(dt: number): void {
+    for (let i = this.brickAnims.length - 1; i >= 0; i--) {
+      this.brickAnims[i].timer -= dt;
+      if (this.brickAnims[i].timer <= 0) {
+        this.brickAnims.splice(i, 1);
+      }
+    }
+  }
+
+  private pushParticle(p: Particle): void {
+    if (this.particles.length >= 240) {
+      this.particles.shift();
+    }
+    this.particles.push(p);
+  }
+
+  private spawnBrickDebris(cx: number, cy: number): void {
+    const brickPalette = ['#D2642A', '#EB8A4B', '#943A10', '#BA501D'];
+    for (let i = 0; i < 9; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 45 + Math.random() * 95;
+      const x = cx + (Math.random() - 0.5) * 16;
+      const y = cy + (Math.random() - 0.5) * 16;
+      const maxLife = 0.4 + Math.random() * 0.25;
+      this.pushParticle({
+        kind: 'rubble',
         x,
         y,
-        vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd,
-        life: 0.25 + Math.random() * 0.25,
-        maxLife: 0.5,
-        size: Math.random() < 0.5 ? 2 : 1,
-        color,
+        prevX: x,
+        prevY: y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 65,
+        gravity: 340,
+        drag: 0.97,
+        size: i % 3 === 0 ? 5 : 4,
+        color: brickPalette[i % brickPalette.length],
+        life: maxLife,
+        maxLife,
+      });
+    }
+
+    const dustPalette = ['#D6D3D1', '#A8A29E', '#E7E5E4'];
+    for (let i = 0; i < 6; i++) {
+      const x = cx + (Math.random() - 0.5) * 20;
+      const y = cy + (Math.random() - 0.5) * 20;
+      const maxLife = 0.45 + Math.random() * 0.25;
+      this.pushParticle({
+        kind: 'dust',
+        x,
+        y,
+        prevX: x,
+        prevY: y,
+        vx: (Math.random() - 0.5) * 36,
+        vy: -15 - Math.random() * 28,
+        gravity: -18,
+        drag: 0.93,
+        size: 5,
+        color: dustPalette[i % dustPalette.length],
+        life: maxLife,
+        maxLife,
       });
     }
   }
 
-  private updateEffects(dt: number): void {
-    for (const p of this.particles) {
+  private spawnSparks(
+    cx: number,
+    cy: number,
+    count: number,
+    electricBlue: boolean
+  ): void {
+    const sparkPalette = electricBlue
+      ? ['#38BDF8', '#7DD3FC', '#FACC15']
+      : ['#FACC15', '#38BDF8', '#F97316'];
+    for (let i = 0; i < count; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 130 + Math.random() * 130;
+      const x = cx + (Math.random() - 0.5) * 10;
+      const y = cy + (Math.random() - 0.5) * 10;
+      const maxLife = 0.22 + Math.random() * 0.16;
+      this.pushParticle({
+        kind: 'spark',
+        x,
+        y,
+        prevX: x,
+        prevY: y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        gravity: 90,
+        drag: 0.9,
+        size: 3,
+        color: sparkPalette[i % sparkPalette.length],
+        life: maxLife,
+        maxLife,
+      });
+    }
+  }
+
+  private updateParticlesAndPopups(dt: number): void {
+    const dragStep = dt * 60;
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.prevX = p.x;
+      p.prevY = p.y;
+      const damping = Math.pow(p.drag, dragStep);
+      p.vx *= damping;
+      p.vy = p.vy * damping + p.gravity * dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.life -= dt;
+      if (p.life <= 0) this.particles.splice(i, 1);
     }
-    this.particles = this.particles.filter((p) => p.life > 0);
-
-    for (const e of this.explosions) {
-      e.timer -= dt;
+    for (let i = this.popups.length - 1; i >= 0; i--) {
+      const f = this.popups[i];
+      f.y -= 24 * dt;
+      f.life -= dt;
+      if (f.life <= 0) this.popups.splice(i, 1);
     }
-    this.explosions = this.explosions.filter((e) => e.timer > 0);
-
-    for (const l of this.lasers) {
-      l.timer -= dt;
-    }
-    this.lasers = this.lasers.filter((l) => l.timer > 0);
-
-    for (const ft of this.floatingTexts) {
-      ft.y -= 14 * dt;
-      ft.timer -= dt;
-    }
-    this.floatingTexts = this.floatingTexts.filter((ft) => ft.timer > 0);
   }
 
-  private triggerShake(duration: number, intensity: number): void {
+  private addScore(points: number): void {
+    this.score += points;
+    if (this.score > this.highScore) {
+      this.highScore = this.score;
+    }
+  }
+
+  private triggerShake(duration: number, magnitude: number): void {
     this.shakeTimer = Math.max(this.shakeTimer, duration);
-    this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
+    this.shakeMagnitude = Math.max(this.shakeMagnitude, magnitude);
   }
 
-  private isOnIce(tank: Tank): boolean {
-    const c = Math.floor((tank.x + tank.width / 2) / TILE_SIZE);
-    const r = Math.floor((tank.y + tank.height / 2) / TILE_SIZE);
-    if (c < 0 || c >= GRID_COLS || r < 0 || r >= GRID_ROWS) return false;
-    return this.tiles[r][c] === TileType.ICE;
-  }
-
-  private rectsOverlap(
-    ax: number,
-    ay: number,
-    aw: number,
-    ah: number,
-    bx: number,
-    by: number,
-    bw: number,
-    bh: number
-  ): boolean {
-    return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
-  }
-
-  private render(): void {
-    const ctx = this.ctx;
-    ctx.save();
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
-
-    if (this.shakeTimer > 0) {
-      const sx = (Math.random() * 2 - 1) * this.shakeIntensity;
-      const sy = (Math.random() * 2 - 1) * this.shakeIntensity;
-      ctx.translate(Math.round(sx), Math.round(sy));
-    }
-
-    drawTileBaseLayer(ctx, this.tiles, this.subMask, this.animTime);
-    drawMines(ctx, this.mines, this.animTime);
-    drawPowerUps(ctx, this.powerUps, this.animTime);
-
-    for (const tank of this.tanks) {
-      drawTank(ctx, tank, this.animTime);
-    }
-
-    drawBullets(ctx, this.bullets);
-    drawLasers(ctx, this.lasers);
-
-    // Bushes render ON TOP of tanks & bullets (authentic Battle City stealth)
-    drawBushLayer(ctx, this.tiles, this.animTime);
-
-    drawExplosions(ctx, this.explosions, this.particles, this.floatingTexts);
-
-    // Freeze tint indicator
-    if (this.freezeTimer > 0) {
-      ctx.strokeStyle = 'rgba(125, 211, 252, 0.5)';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(1, 1, CANVAS_WIDTH - 2, CANVAS_HEIGHT - 2);
-    }
-
-    // Stage Intro overlay banner directly on canvas for retro arcade authenticity
-    if (this.phase === 'STAGE_INTRO') {
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
-      ctx.fillRect(0, CANVAS_HEIGHT / 2 - 22, CANVAS_WIDTH, 44);
-      ctx.fillStyle = this.isBossStage ? '#ef4444' : '#fde047';
-      ctx.font = 'bold 14px monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(
-        this.isBossStage ? `MÀN ${this.stage} · BOSS XUẤT HIỆN!` : `MÀN ${this.stage}`,
-        CANVAS_WIDTH / 2,
-        CANVAS_HEIGHT / 2 - 4
-      );
-      ctx.fillStyle = '#94a3b8';
-      ctx.font = 'bold 8px monospace';
-      ctx.fillText('CHUẨN BỊ CHIẾN ĐẤU', CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 + 12);
-    }
-
-    ctx.restore();
-  }
-
-  private emitHud(): void {
-    const boss = this.tanks.find((t) => t.enemyType === EnemyType.BOSS);
-    const activeEnemies = this.tanks.filter((t) => t.faction === 'ENEMY').length;
-    const ally = this.tanks.find((t) => t.faction === 'ALLY');
-
-    this.onHudUpdate({
-      phase: this.phase,
+  private pushHud(force: boolean): void {
+    const now = performance.now();
+    if (!force && now - this.lastHudPush < 100) return;
+    this.lastHudPush = now;
+    this.onHudChange({
+      status: this.status,
+      mapMode: this.mapMode,
+      difficulty: this.difficulty,
       stage: this.stage,
-      timeLeft: Math.ceil(this.timeLeft),
-      lives: Math.max(0, this.lives),
+      isBonusStage: this.isBonusStage,
       score: this.score,
       highScore: this.highScore,
-      enemiesRemaining: this.enemyQueue.length + activeEnemies,
-      totalEnemies: this.totalEnemiesInStage,
-      weaponLevel: this.playerWeaponLevel,
-      overdrive: Math.round(this.overdrive),
-      allyAlive: !!ally,
-      allyTactic: this.allyTactic,
-      isBossStage: this.isBossStage,
-      bossHp: boss ? Math.max(0, boss.hp) : 0,
-      bossMaxHp: boss ? boss.maxHp : 0,
-      stageKills: { ...this.stageKills },
-      muted: sound.isMuted(),
-      eagleDead: this.eagleDead,
-      shieldTimer: 0,
-      freezeTimer: this.freezeTimer,
-      shovelTimer: this.shovelTimer,
+      lives: this.player.lives,
+      maxBombs: this.isBonusStage ? 99 : this.player.maxBombs,
+      activeBombs: this.bombs.length,
+      fireRange: this.player.fireRange,
+      speedLevel: Math.round((this.player.speed - 112) / 18) + 1,
+      hasRemote: this.player.hasRemote,
+      hasWallPass: this.player.hasWallPass,
+      hasBombPass: this.player.hasBombPass,
+      hasFlamePass: this.player.hasFlamePass,
+      hasSpeedBoot: this.player.hasSpeedBoot,
+      hasPierceBomb: this.player.hasPierceBomb,
+      mysteryTime: Math.ceil(this.player.mysteryTimer),
+      enemiesRemaining: this.enemies.filter((e) => e.alive).length,
+      doorUnlocked: this.door.unlocked,
+      timeLeft: Math.ceil(this.timeLeft),
+      pontanActive: this.pontanActive,
+      stageClearBonus: this.stageClearBonus,
     });
+  }
+
+  public render(ctx: CanvasRenderingContext2D, viewW: number, viewH: number): void {
+    let camW: number;
+    let camH: number;
+
+    if (this.mapMode === 'COMPACT') {
+      camW = this.worldWidth;
+      camH = this.worldHeight;
+      this.lastCamW = camW;
+      this.lastCamH = camH;
+      this.camX = 0;
+      this.camY = 0;
+    } else {
+      const aspect = Math.max(0.45, viewW / Math.max(1, viewH));
+      camH = Math.max(
+        8.5 * TILE_SIZE,
+        Math.min(
+          this.worldHeight,
+          Math.round((16.5 * TILE_SIZE) / Math.max(0.75, aspect))
+        )
+      );
+      camW = camH * aspect;
+      if (camW > this.worldWidth) {
+        camW = this.worldWidth;
+        camH = camW / aspect;
+      }
+
+      this.lastCamW = camW;
+      this.lastCamH = camH;
+
+      const maxCamX = Math.max(0, this.worldWidth - camW);
+      const maxCamY = Math.max(0, this.worldHeight - camH);
+
+      let targetCamX: number;
+      let targetCamY: number;
+
+      if (this.status === 'TITLE') {
+        targetCamX = (Math.sin(this.totalTime * 0.25) * 0.5 + 0.5) * maxCamX;
+        targetCamY = maxCamY * 0.5;
+      } else {
+        targetCamX = Math.max(0, Math.min(maxCamX, this.player.x - camW / 2));
+        targetCamY = Math.max(0, Math.min(maxCamY, this.player.y - camH / 2));
+      }
+
+      const lerp = this.status === 'STAGE_INTRO' ? 1 : 0.14;
+      this.camX += (targetCamX - this.camX) * lerp;
+      this.camY += (targetCamY - this.camY) * lerp;
+    }
+
+    let sx = 0;
+    let sy = 0;
+    if (this.shakeTimer > 0) {
+      const decay = this.shakeTimer / 0.35;
+      sx = (Math.random() * 2 - 1) * this.shakeMagnitude * decay;
+      sy = (Math.random() * 2 - 1) * this.shakeMagnitude * decay;
+    }
+
+    renderWorld(
+      ctx,
+      this.grid,
+      this.door,
+      this.revealedItems,
+      this.brickAnims,
+      this.bombs,
+      this.flames,
+      this.enemies,
+      this.player,
+      this.particles,
+      this.popups,
+      this.totalTime,
+      this.camX,
+      this.camY,
+      camW,
+      camH,
+      sx,
+      sy,
+      this.isBonusStage
+    );
   }
 }

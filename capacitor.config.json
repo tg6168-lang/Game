@@ -1,15 +1,10 @@
 {
-  "appId": "com.daichienxetang.battlecity1990",
-  "appName": "Đại Chiến Xe Tăng 1990",
+  "appId": "com.retro.bomberman1985",
+  "appName": "Bomberman 1985",
   "webDir": "dist",
-  "backgroundColor": "#08110d",
-  "server": {
-    "androidScheme": "https"
-  },
+  "bundledWebRuntime": false,
   "android": {
-    "backgroundColor": "#08110d",
-    "allowMixedContent": false,
-    "captureInput": true,
-    "webContentsDebuggingEnabled": false
+    "backgroundColor": "#0B120E",
+    "allowMixedContent": true
   }
 }

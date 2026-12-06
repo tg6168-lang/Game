@@ -1,20 +1,11 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# Bomberman 1985 (HTML5 Canvas + Touch Mobile + APK Ready)
 
-# Run and deploy your AI Studio app
+Tựa game cổ điển Bomberman (1985) đồ họa 8-bit retro chạy mượt trên điện thoại cảm ứng và máy tính.
 
-This contains everything you need to run your app locally.
+## Cách tạo file APK tự động trên GitHub
+1. Đẩy toàn bộ mã nguồn dự án này lên kho lưu trữ GitHub của bạn (`main` hoặc `master`).
+2. Truy cập tab **Actions** trên GitHub, chọn workflow **Build Android APK** (tự động chạy khi push hoặc bấm **Run workflow**).
+3. Sau khi hoàn tất, tải file **Bomberman1985-debug.apk** trong mục **Artifacts** và cài trực tiếp lên điện thoại Android.
 
-View your app in AI Studio: https://ai.studio/apps/e4924bfb-1085-4cc3-8fa5-c8c90ceccc54
-
-## Run Locally
-
-**Prerequisites:**  Node.js
-
-
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+## Cài trực tiếp dạng ứng dụng độc lập (PWA)
+Mở game trên trình duyệt Chrome (Android) hoặc Safari (iOS) và chọn **Cài đặt ứng dụng / Thêm vào màn hình chính** để chơi toàn màn hình offline.

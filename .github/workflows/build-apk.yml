@@ -2,22 +2,18 @@ name: Build Android APK
 
 on:
   push:
-    branches:
-      - main
-      - master
-  pull_request:
-    branches:
-      - main
-      - master
+    branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-apk:
-    name: Build Standalone Android APK
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout source
         uses: actions/checkout@v4
 
       - name: Setup Node.js
@@ -31,71 +27,88 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
 
-      - name: Install dependencies & build web bundle
+      - name: Configure preinstalled Android SDK
         run: |
-          npm install
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Install dependencies and build web bundle
+        run: |
+          npm install --legacy-peer-deps
           npm run build
 
-      - name: Initialize Capacitor Android project
+      - name: Setup Capacitor Android project
         run: |
-          npm install --no-save @capacitor/core@^7.0.0 @capacitor/cli@^7.0.0 @capacitor/android@^7.0.0
-          if [ ! -d "android" ]; then
-            npx cap add android
-          fi
+          npm install --no-save --legacy-peer-deps @capacitor/core@^7.0.0 @capacitor/cli@^7.0.0 @capacitor/android@^7.0.0
+          rm -rf android
+          npx cap add android
           npx cap sync android
 
-      - name: Configure Landscape & Fullscreen in AndroidManifest & styles
-        run: |
-          python3 - <<'PY'
-          import pathlib
-          import xml.etree.ElementTree as ET
+      - name: Configure immersive fullscreen Android activity and theme
+        run: node .github/scripts/patch-android-fullscreen.mjs
 
-          manifest_path = pathlib.Path("android/app/src/main/AndroidManifest.xml")
-          android_ns = "http://schemas.android.com/apk/res/android"
-          ET.register_namespace("android", android_ns)
-          tree = ET.parse(manifest_path)
-          root = tree.getroot()
-
-          for activity in root.findall("./application/activity"):
-              if activity.get(f"{{{android_ns}}}name") == ".MainActivity":
-                  activity.set(f"{{{android_ns}}}screenOrientation", "sensorLandscape")
-
-          tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
-
-          styles_path = pathlib.Path("android/app/src/main/res/values/styles.xml")
-          if styles_path.exists():
-              styles_tree = ET.parse(styles_path)
-              styles_root = styles_tree.getroot()
-              for style in styles_root.findall("./style"):
-                  name = style.get("name", "")
-                  if "NoActionBar" in name or name == "AppTheme":
-                      existing = {item.get("name") for item in style.findall("item")}
-                      if "android:windowFullscreen" not in existing:
-                          item = ET.SubElement(style, "item", {"name": "android:windowFullscreen"})
-                          item.text = "true"
-                      if "android:windowTranslucentNavigation" not in existing:
-                          item = ET.SubElement(style, "item", {"name": "android:windowTranslucentNavigation"})
-                          item.text = "true"
-              styles_tree.write(styles_path, encoding="utf-8", xml_declaration=True)
-          PY
-
-      - name: Build Debug APK with Gradle
+      - name: Build Debug APK
         working-directory: android
+        env:
+          GRADLE_OPTS: >-
+            -Dorg.gradle.internal.http.connectionTimeout=120000
+            -Dorg.gradle.internal.http.socketTimeout=120000
+            -Dorg.gradle.internal.repository.max.tentatives=5
+            -Dorg.gradle.internal.repository.initial.backoff=1500
         run: |
-          chmod +x ./gradlew
-          ./gradlew assembleDebug --no-daemon
+          chmod +x gradlew
+          for attempt in 1 2 3; do
+            echo "=== Gradle assembleDebug attempt $attempt/3 ==="
+            if ./gradlew assembleDebug --no-daemon --stacktrace; then
+              exit 0
+            fi
+            echo "Attempt $attempt failed; retrying in 10s..."
+            sleep 10
+          done
+          echo "All 3 Gradle build attempts failed."
+          exit 1
 
-      - name: Prepare APK artifact
-        run: |
-          mkdir -p release-apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk release-apk/DaiChienXeTang1990.apk
+      - name: Prepare named APK file
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk Bomberman1985.apk
 
-      - name: Upload APK Artifact
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DaiChienXeTang1990-APK
-          path: release-apk/DaiChienXeTang1990.apk
-          retention-days: 30
+          name: Bomberman1985-apk
+          path: Bomberman1985.apk
+
+      - name: Publish direct APK download link (GitHub Release)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="apk-latest"
+          TITLE="Bomberman 1985 APK (Build #${{ github.run_number }})"
+          NOTES="Tải trực tiếp file **Bomberman1985.apk** bên dưới để cài lên điện thoại Android."
+          DIRECT_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/Bomberman1985.apk"
+          RELEASE_PAGE="https://github.com/${{ github.repository }}/releases/tag/${TAG}"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
+            gh release upload "$TAG" Bomberman1985.apk --clobber
+          else
+            gh release create "$TAG" Bomberman1985.apk --target "${{ github.sha }}" --title "$TITLE" --notes "$NOTES"
+          fi
+
+          {
+            echo "## Tải game Bomberman 1985 (.APK)"
+            echo ""
+            echo "Nhấn trực tiếp vào đường dẫn bên dưới trên điện thoại để tải file APK (không cần giải nén ZIP):"
+            echo ""
+            echo "- **[Tải trực tiếp Bomberman1985.apk](${DIRECT_URL})**"
+            echo "- [Trang Releases](${RELEASE_PAGE})"
+          } >> "$GITHUB_STEP_SUMMARY"

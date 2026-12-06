@@ -1,6 +1,6 @@
 {
-  "name": "Đại Chiến Xe Tăng 1990",
-  "description": "Game bắn xe tăng cổ điển Battle City 19x13 tối ưu màn hình ngang với đồng đội AI, tuyệt kỹ nộ khí, màn đấu Boss và âm thanh 8-bit.",
+  "name": "Bomberman 1985",
+  "description": "Tựa game cổ điển Bomberman 1985 đồ họa 8-bit retro trên HTML5 Canvas với phím D-pad cảm ứng, âm thanh 8-bit và hỗ trợ cài đặt độc lập trên điện thoại.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
