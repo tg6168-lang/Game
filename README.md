@@ -1,31 +1,20 @@
-# Metal Front (Android RTS)
+<div align="center">
+<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
+</div>
 
-Game chiến thuật thời gian thực 2D góc nhìn từ trên xuống lấy cảm hứng từ *Total Annihilation (1997)*, xây dựng bằng Kotlin và Jetpack Compose.
+# Run and deploy your AI Studio app
 
-## Tạo file APK tự động trên GitHub (GitHub Actions)
+This contains everything you need to run your app locally.
 
-Dự án đã tích hợp sẵn workflow tại `.github/workflows/build-apk.yml`.
+View your app in AI Studio: https://ai.studio/apps/e4924bfb-1085-4cc3-8fa5-c8c90ceccc54
 
-1. Đẩy mã nguồn lên repository GitHub (nhánh `main` hoặc `master`).
-2. Vào tab **Actions** trên GitHub → chọn **Build Android APK**.
-3. Workflow sẽ tự động chạy (hoặc bấm **Run workflow** để chạy thủ công).
-4. Sau khi hoàn tất, cuộn xuống mục **Artifacts** và tải về **`MetalFront-debug-apk`** (bên trong có file `app-debug.apk` cài đặt trực tiếp lên điện thoại Android).
+## Run Locally
 
-### Build Release APK có ký (Tùy chọn)
-Nếu muốn tự động tạo thêm `MetalFront-release-apk`, vào **Settings → Secrets and variables → Actions** trên GitHub và thêm 3 secret sau:
-- `KEYSTORE_BASE64`: Chuỗi base64 của file `.jks` (với `keyAlias = "upload"`).
-- `STORE_PASSWORD`: Mật khẩu keystore.
-- `KEY_PASSWORD`: Mật khẩu key alias `upload`.
+**Prerequisites:**  Node.js
 
-## Build APK trên máy tính cá nhân
 
-```bash
-# Linux / macOS
-chmod +x gradlew
-./gradlew assembleDebug
-
-# Windows
-gradlew.bat assembleDebug
-```
-
-File APK sau khi build nằm tại: `app/build/outputs/apk/debug/app-debug.apk`.
+1. Install dependencies:
+   `npm install`
+2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
+3. Run the app:
+   `npm run dev`

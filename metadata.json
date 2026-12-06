@@ -1,6 +1,6 @@
 {
-  "name": "Metal Front",
-  "description": "Real-time 2D top-down sci-fi strategy game inspired by Total Annihilation (1997) with streaming Metal and Energy economy, Commander construction, and tactical combat.",
+  "name": "Đại Chiến Xe Tăng 1990",
+  "description": "Game bắn xe tăng cổ điển Battle City 19x13 tối ưu màn hình ngang với đồng đội AI, tuyệt kỹ nộ khí, màn đấu Boss và âm thanh 8-bit.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

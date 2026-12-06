@@ -1,0 +1,15 @@
+{
+  "appId": "com.daichienxetang.battlecity1990",
+  "appName": "Đại Chiến Xe Tăng 1990",
+  "webDir": "dist",
+  "backgroundColor": "#08110d",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#08110d",
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  }
+}
